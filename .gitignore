@@ -6,3 +6,4 @@ dist/
 
 /.idea/**
 /review-artifacts/**
+.playwright-cli/

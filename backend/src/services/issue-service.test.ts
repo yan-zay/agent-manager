@@ -1,0 +1,19 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { getTransitionError, isValidTransition } from './issue-service';
+
+test('state machine accepts expected forward transitions', () => {
+  assert.equal(isValidTransition('new', 'ready_dev'), true);
+  assert.equal(isValidTransition('ready_review', 'review_ing'), true);
+  assert.equal(isValidTransition('waiting_merge', 'completed'), true);
+});
+
+test('state machine accepts escape states', () => {
+  assert.equal(isValidTransition('dev_ing', 'blocked'), true);
+  assert.equal(isValidTransition('ready_dev', 'cancelled'), true);
+});
+
+test('state machine rejects invalid jumps', () => {
+  assert.equal(isValidTransition('new', 'completed'), false);
+  assert.match(getTransitionError('new', 'completed') || '', /Invalid transition/);
+});

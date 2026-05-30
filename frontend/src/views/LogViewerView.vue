@@ -24,15 +24,19 @@
     </n-space>
 
     <n-card size="small" content-style="padding:0">
-      <div ref="logContainer" class="log-container">
+      <div ref="logContainer" class="log-container" @scroll="onLogScroll">
         <div v-if="filteredLines.length === 0" class="empty-state" style="padding:40px">
           <p style="font-size:13px">{{ selectedWorker ? '暂无日志内容' : '请先选择一个 Worker' }}</p>
         </div>
-        <div v-else v-for="(line, i) in filteredLines" :key="i" class="log-line" :class="'log-' + line.level">
-          <span class="log-time">{{ formatTime(line.timestamp) }}</span>
-          <span class="log-level">[{{ line.level.toUpperCase() }}]</span>
-          <span class="log-worker">{{ line.worker }}</span>
-          <span class="log-msg">{{ line.raw }}</span>
+        <div v-else class="virtual-spacer" :style="{ height: totalHeight + 'px' }">
+          <div class="virtual-window" :style="{ transform: `translateY(${offsetTop}px)` }">
+            <div v-for="line in visibleLines" :key="line.id" class="log-line" :class="'log-' + line.level">
+              <span class="log-time">{{ formatTime(line.timestamp) }}</span>
+              <span class="log-level">[{{ line.level.toUpperCase() }}]</span>
+              <span class="log-worker">{{ line.worker }}</span>
+              <span class="log-msg">{{ line.raw }}</span>
+            </div>
+          </div>
         </div>
       </div>
     </n-card>
@@ -55,6 +59,10 @@ const levelFilter = ref<string | null>(null);
 const keywordFilter = ref('');
 const logContainer = ref<HTMLElement | null>(null);
 const workerOptions = ref<Array<{ label: string; value: string }>>([]);
+const itemHeight = 24;
+const overscan = 12;
+const scrollTop = ref(0);
+const viewportHeight = ref(0);
 
 const levelOptions = [
   { label: 'ERROR', value: 'error' },
@@ -72,16 +80,33 @@ const filteredLines = computed(() => {
   return lines;
 });
 
+const totalHeight = computed(() => filteredLines.value.length * itemHeight);
+const startIndex = computed(() =>
+  Math.max(0, Math.floor(scrollTop.value / itemHeight) - overscan)
+);
+const visibleCount = computed(() =>
+  Math.ceil(viewportHeight.value / itemHeight) + overscan * 2
+);
+const visibleLines = computed(() =>
+  filteredLines.value.slice(startIndex.value, startIndex.value + visibleCount.value)
+);
+const offsetTop = computed(() => startIndex.value * itemHeight);
+
 watch(() => store.lines.length, async () => {
   if (store.autoScroll) {
     await nextTick();
-    if (logContainer.value) logContainer.value.scrollTop = logContainer.value.scrollHeight;
+    if (logContainer.value) {
+      logContainer.value.scrollTop = totalHeight.value;
+      syncViewport();
+    }
   }
 });
 
 watch(selectedWorker, (newVal, oldVal) => {
   if (oldVal) subscribe('logs:unsubscribe', { workerId: oldVal });
   store.clearLines();
+  scrollTop.value = 0;
+  if (logContainer.value) logContainer.value.scrollTop = 0;
   if (newVal) subscribe('logs:subscribe', { workerId: newVal });
 });
 
@@ -98,12 +123,22 @@ function handleLogError(err: unknown) {
   console.error('Log stream error:', err);
 }
 
+function syncViewport() {
+  if (!logContainer.value) return;
+  scrollTop.value = logContainer.value.scrollTop;
+  viewportHeight.value = logContainer.value.clientHeight;
+}
+
+function onLogScroll() {
+  syncViewport();
+}
+
 async function loadWorkerOptions() {
   try {
     const res = await api.getLogWorkers();
     if (res.success && Array.isArray(res.data)) {
-      workerOptions.value = (res.data as any[]).map(w => ({
-        label: `${w.workerId} (${w.role}) — ${w.status}`,
+      workerOptions.value = (res.data as Array<{ workerId: string; role: string; status: string }>).map(w => ({
+        label: `${w.workerId} (${w.role}) - ${w.status}`,
         value: w.workerId,
       }));
     }
@@ -122,12 +157,15 @@ onMounted(() => {
   loadWorkerOptions();
   onEvent('log:line', handleLogLine);
   onEvent('log:error', handleLogError);
+  nextTick(syncViewport);
+  window.addEventListener('resize', syncViewport);
 });
 
 onUnmounted(() => {
   if (selectedWorker.value) subscribe('logs:unsubscribe', { workerId: selectedWorker.value });
   offEvent('log:line', handleLogLine);
   offEvent('log:error', handleLogError);
+  window.removeEventListener('resize', syncViewport);
   disconnect();
 });
 </script>
@@ -142,7 +180,16 @@ onUnmounted(() => {
   font-size: 12px;
   padding: 8px;
 }
-.log-line { padding: 2px 4px; white-space: pre-wrap; word-break: break-all; }
+.log-line {
+  height: 24px;
+  line-height: 20px;
+  padding: 2px 4px;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.virtual-spacer { position: relative; }
+.virtual-window { position: absolute; inset: 0 0 auto 0; }
 .log-line:hover { background: #1e293b; }
 .log-time { color: #64748b; margin-right: 8px; }
 .log-level { margin-right: 8px; font-weight: 600; }

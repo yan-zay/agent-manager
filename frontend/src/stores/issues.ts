@@ -2,11 +2,51 @@ import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import { useApi } from '../composables/useApi';
 
+export interface IssueRow {
+  id: number;
+  project_id: string;
+  github_repo: string;
+  github_issue_number: number;
+  github_title: string;
+  workflow_state: string;
+  issue_type: string;
+  priority: string;
+  risk_level: string;
+  claimed_by: string | null;
+  claimed_by_role: string | null;
+  claim_expires_at: string | null;
+  claim_heartbeat_at: string | null;
+  current_pr_number: number | null;
+  current_pr_url: string | null;
+  conflict_group: string | null;
+  attempt_count: number;
+  max_attempts: number;
+  last_error: string | null;
+  result_summary: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IssueLogRow {
+  id: number;
+  issue_id: number | null;
+  project_id: string;
+  github_repo: string;
+  github_issue_number: number;
+  event_type: string;
+  from_state: string | null;
+  to_state: string | null;
+  actor_role: string | null;
+  actor_name: string | null;
+  message: string | null;
+  created_at: string;
+}
+
 export const useIssuesStore = defineStore('issues', () => {
-  const issues = ref<unknown[]>([]);
+  const issues = ref<IssueRow[]>([]);
   const total = ref(0);
-  const currentIssue = ref<unknown | null>(null);
-  const issueLogs = ref<unknown[]>([]);
+  const currentIssue = ref<IssueRow | null>(null);
+  const issueLogs = ref<IssueLogRow[]>([]);
   const isLoading = ref(false);
   const error = ref<string | null>(null);
   const api = useApi();
@@ -17,7 +57,7 @@ export const useIssuesStore = defineStore('issues', () => {
     try {
       const res = await api.getIssues({ page: 1, limit: 20, ...params });
       if (res.success) {
-        issues.value = (res.data as unknown[]) || [];
+        issues.value = (res.data as IssueRow[]) || [];
         total.value = res.meta?.total || 0;
       } else {
         error.value = res.error || 'Failed to load issues';
@@ -34,9 +74,9 @@ export const useIssuesStore = defineStore('issues', () => {
     error.value = null;
     try {
       const [issueRes, logsRes] = await Promise.all([api.getIssue(id), api.getIssueLogs(id)]);
-      if (issueRes.success) currentIssue.value = issueRes.data;
+      if (issueRes.success) currentIssue.value = issueRes.data as IssueRow;
       else error.value = issueRes.error || 'Issue not found';
-      if (logsRes.success) issueLogs.value = (logsRes.data as unknown[]) || [];
+      if (logsRes.success) issueLogs.value = (logsRes.data as IssueLogRow[]) || [];
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err);
     } finally {

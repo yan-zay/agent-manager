@@ -1,14 +1,17 @@
 import { Router, Request, Response } from 'express';
-import { getIssues, getIssueById, transitionIssue } from '../services/issue-service';
-import { getIssueLogs, writeLog } from '../services/issue-log-service';
+import { getIssues, getIssueById, transitionIssueWithAudit } from '../services/issue-service';
+import { getIssueLogs } from '../services/issue-log-service';
+import { getPullRequestStatus } from '../services/github-service';
 import { success, error, paginated } from '../utils/result';
+import { getErrorMessage, getErrorStatus, parsePositiveInt } from '../utils/http';
+import { publishIssueChanged } from '../ws';
 
 export const issuesRouter = Router();
 
 issuesRouter.get('/', async (req: Request, res: Response) => {
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
+    const page = parsePositiveInt(req.query.page, { name: 'page', defaultValue: 1 });
+    const limit = parsePositiveInt(req.query.limit, { name: 'limit', defaultValue: 20, max: 100 });
 
     const result = await getIssues({
       project_id: req.query.project_id as string,
@@ -21,8 +24,7 @@ issuesRouter.get('/', async (req: Request, res: Response) => {
 
     res.json(paginated(result.issues, result.total, page, limit));
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json(error(message));
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }
 });
 
@@ -71,8 +73,8 @@ issuesRouter.post('/:id/transition', async (req: Request, res: Response) => {
       return;
     }
 
-    const { to_state } = req.body;
-    if (!to_state || typeof to_state !== 'string') {
+    const toState = typeof req.body?.to_state === 'string' ? req.body.to_state.trim() : '';
+    if (!toState) {
       res.status(400).json(error('Missing required field: to_state'));
       return;
     }
@@ -83,32 +85,39 @@ issuesRouter.post('/:id/transition', async (req: Request, res: Response) => {
       return;
     }
 
-    const fromState = currentIssue.workflow_state;
+    if (currentIssue.workflow_state === 'waiting_merge' && toState === 'completed') {
+      if (!currentIssue.current_pr_number) {
+        res.status(409).json(error('Cannot complete: no PR associated with this issue'));
+        return;
+      }
 
-    const result = await transitionIssue(id, to_state);
+      const prStatus = await getPullRequestStatus(currentIssue.github_repo, currentIssue.current_pr_number);
+      if (!prStatus.ok) {
+        res.status(409).json(error(prStatus.error || 'Cannot verify PR merge status'));
+        return;
+      }
+      if (!prStatus.merged) {
+        res.status(409).json(error(`Cannot complete: PR #${currentIssue.current_pr_number} is not merged`));
+        return;
+      }
+    }
+
+    const result = await transitionIssueWithAudit(id, toState);
 
     if (!result.success) {
       res.status(409).json(error(result.error || 'Transition failed'));
       return;
     }
 
-    const logId = await writeLog({
-      issue_id: id,
-      project_id: currentIssue.project_id,
-      github_repo: currentIssue.github_repo,
-      github_issue_number: currentIssue.github_issue_number,
-      event_type: 'state_changed',
-      from_state: fromState,
-      to_state: to_state,
-      actor_role: 'human',
-      actor_name: 'ai_factory-manager',
-      message: `Manual transition: ${fromState} -> ${to_state}`,
-      payload: { source: 'ai_factory-manager', method: 'POST /issues/:id/transition' },
-    });
+    if (result.issue) {
+      void publishIssueChanged(result.issue, result.logId).catch(err => {
+        console.error('[ws] Failed to publish issue change:', err);
+      });
+    }
 
     res.json(success({
       issue: result.issue,
-      logId,
+      logId: result.logId,
     }));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

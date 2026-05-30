@@ -1,6 +1,5 @@
 <template>
-  <n-config-provider :theme-overrides="themeOverrides">
-    <nav class="side-nav">
+  <nav class="side-nav">
       <div class="side-nav-header">
         <div class="header-icon">⚙</div>
         <div class="header-text">
@@ -19,15 +18,13 @@
         <div class="footer-dot" :class="backendOk ? 'dot-ok' : 'dot-err'"></div>
         <span>{{ backendOk ? 'Backend connected' : 'Backend offline' }}</span>
       </div>
-    </nav>
-  </n-config-provider>
+  </nav>
 </template>
 
 <script setup lang="ts">
 import { computed, h, ref, onMounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
-import { NMenu, NIcon, NConfigProvider } from 'naive-ui';
-import type { MenuOption, GlobalThemeOverrides } from 'naive-ui';
+import type { MenuOption } from 'naive-ui';
 
 const router = useRouter();
 const route = useRoute();
@@ -52,28 +49,6 @@ const menuOptions: MenuOption[] = [
   { label: 'Settings', key: '/settings', icon: renderIcon('⚙') },
   { label: 'New Requirement', key: '/requirements/new', icon: renderIcon('✏️') },
 ];
-
-const themeOverrides: GlobalThemeOverrides = {
-  Menu: {
-    itemTextColor: '#94a3b8',
-    itemTextColorHover: '#e2e8f0',
-    itemTextColorActive: '#f1f5f9',
-    itemTextColorActiveHover: '#f1f5f9',
-    itemIconColor: '#64748b',
-    itemIconColorHover: '#cbd5e1',
-    itemIconColorActive: '#3b82f6',
-    itemIconColorActiveHover: '#3b82f6',
-    itemColorActive: 'rgba(59, 130, 246, 0.12)',
-    itemColorHover: 'rgba(148, 163, 184, 0.08)',
-    itemColorActiveHover: 'rgba(59, 130, 246, 0.15)',
-    arrowColor: '#64748b',
-    arrowColorHover: '#94a3b8',
-    arrowColorActive: '#3b82f6',
-    arrowColorActiveHover: '#3b82f6',
-    fontSize: '13px',
-    borderRadius: '6px',
-  },
-};
 
 onMounted(async () => {
   try {
@@ -160,5 +135,31 @@ onMounted(async () => {
 .dot-err {
   background: #ef4444;
   box-shadow: 0 0 6px rgba(239, 68, 68, 0.4);
+}
+
+@media (max-width: 720px) {
+  .side-nav {
+    width: 72px;
+  }
+
+  .side-nav-header {
+    padding: 16px;
+    justify-content: center;
+  }
+
+  .header-text,
+  .side-nav-footer span,
+  :deep(.n-menu-item-content-header) {
+    display: none;
+  }
+
+  .side-nav-footer {
+    justify-content: center;
+    padding: 12px;
+  }
+
+  :deep(.n-menu-item-content) {
+    padding-left: 24px !important;
+  }
 }
 </style>

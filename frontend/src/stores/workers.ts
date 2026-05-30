@@ -2,8 +2,20 @@ import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import { useApi } from '../composables/useApi';
 
+export interface WorkerSummary {
+  workerId: string;
+  role: string;
+  index: string;
+  status: string;
+  managed: boolean;
+  pid: number | null;
+  startedAt: string | null;
+  lastHeartbeat: string | null;
+  currentIssueId: number | null;
+}
+
 export const useWorkersStore = defineStore('workers', () => {
-  const workers = ref<unknown[]>([]);
+  const workers = ref<WorkerSummary[]>([]);
   const isLoading = ref(false);
   const error = ref<string | null>(null);
   const api = useApi();
@@ -13,7 +25,7 @@ export const useWorkersStore = defineStore('workers', () => {
     error.value = null;
     try {
       const res = await api.getWorkers();
-      if (res.success) workers.value = (res.data as unknown[]) || [];
+      if (res.success) workers.value = (res.data as WorkerSummary[]) || [];
       else error.value = res.error || 'Failed';
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err);

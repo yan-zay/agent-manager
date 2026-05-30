@@ -11,6 +11,7 @@ import { workersRouter } from './routes/workers';
 import { logsRouter } from './routes/logs';
 import { projectsRouter } from './routes/projects';
 import { requirementsRouter } from './routes/requirements';
+import { settingsRouter } from './routes/settings';
 
 async function main() {
   const config = loadConfig();
@@ -32,6 +33,7 @@ async function main() {
   app.use('/api/v1/logs', logsRouter);
   app.use('/api/v1/projects', projectsRouter);
   app.use('/api/v1/requirements', requirementsRouter);
+  app.use('/api/v1/settings', settingsRouter);
 
   // Health check
   app.get('/api/health', async (_req, res) => {

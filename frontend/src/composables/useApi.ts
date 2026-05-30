@@ -12,7 +12,12 @@ async function request<T>(url: string, options?: RequestInit): Promise<ApiRespon
     headers: { 'Content-Type': 'application/json' },
     ...options,
   });
-  return res.json();
+  const payload = await res.json().catch(() => null);
+  if (payload) return payload;
+  return {
+    success: false,
+    error: res.ok ? 'Empty response' : `HTTP ${res.status}`,
+  };
 }
 
 export function useApi() {
@@ -46,6 +51,8 @@ export function useApi() {
     getRequirements: () => request('/requirements'),
     createRequirement: (title: string, content: string) =>
       request('/requirements', { method: 'POST', body: JSON.stringify({ title, content }) }),
+
+    getSettingsStatus: () => request('/settings/status'),
 
     health: () => fetch('/api/health').then(r => r.json()),
   };

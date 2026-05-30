@@ -1,4 +1,4 @@
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, spawnSync, ChildProcess } from 'child_process';
 
 export interface SpawnOptions {
   scriptPath: string;
@@ -36,20 +36,32 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
-export function killProcess(pid: number): boolean {
+export interface KillProcessResult {
+  success: boolean;
+  error?: string;
+}
+
+export function killProcess(pid: number): KillProcessResult {
   try {
     process.kill(pid, 'SIGTERM');
   } catch {
     // Process may already be dead
   }
 
-  setTimeout(() => {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Already dead
-    }
-  }, 5000);
+  if (!isProcessAlive(pid)) {
+    return { success: true };
+  }
 
-  return true;
+  const result = spawnSync(
+    'taskkill.exe',
+    ['/PID', String(pid), '/T', '/F'],
+    { encoding: 'utf-8', windowsHide: true }
+  );
+
+  if (!isProcessAlive(pid)) {
+    return { success: true };
+  }
+
+  const detail = result.stderr?.trim() || result.stdout?.trim() || `taskkill exited with code ${result.status}`;
+  return { success: false, error: detail };
 }

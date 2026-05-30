@@ -2,6 +2,9 @@
 
 Local web control panel for AI-Factory multi-agent workflow observation and manual control.
 
+Repository path on this workstation: `D:/WorkSpace/github/agent-manager`.
+AI-Factory runtime path read by the Manager: `D:/WorkSpace/AI-Factory`.
+
 ## Quick Start
 
 ### Prerequisites
@@ -14,6 +17,8 @@ Local web control panel for AI-Factory multi-agent workflow observation and manu
 cd backend
 npm install
 npm run dev
+npm test
+npm run build
 ```
 
 ### Frontend
@@ -39,14 +44,16 @@ Health: `http://localhost:3001/api/health`
 ## Features
 
 - Dashboard: Issue pipeline status, worker pool, recent events, D-dispatcher status
-- Issues: Filterable list, detail view, manual state transition
-- Workers: Start/stop/restart B/C workers, managed vs external distinction
-- Logs: Real-time log streaming via Socket.IO, worker/level/keyword filtering
+- Dashboard: Socket.IO-backed live issue, worker, and event refresh
+- Issues: Filterable list, detail view entry, manual state transition with audit logging and GitHub PR merged verification before completion
+- Workers: Start/stop/restart B/C workers, managed vs external distinction, Windows taskkill fallback
+- Logs: Real-time log streaming via Socket.IO, virtualized rendering, worker/level/keyword filtering
 - Requirements: Create request files for A-architect
+- Settings: Runtime path, env, MySQL, project config, and script health checks
 
 ## Constraints
 
 - Localhost only — not exposed to network
 - Phase 1: observation + manual control only, does not replace D-dispatcher
 - Uses powershell.exe (not pwsh) for worker management
-- All state transitions enforce workflow_state rules + affected_rows checks
+- All manual state transitions enforce workflow_state rules + affected_rows checks and write audit logs in one DB transaction

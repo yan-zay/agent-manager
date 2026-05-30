@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { getAllWorkers, startWorker, stopWorker, restartWorker } from '../services/worker-service';
 import { success, error } from '../utils/result';
+import { publishWorkersChanged } from '../ws';
 
 export const workersRouter = Router();
 
@@ -14,7 +15,7 @@ workersRouter.get('/', (_req: Request, res: Response) => {
   }
 });
 
-workersRouter.post('/:role/start', (req: Request, res: Response) => {
+workersRouter.post('/:role/start', async (req: Request, res: Response) => {
   try {
     const role = (req.params.role as string).toUpperCase();
     if (role !== 'B' && role !== 'C') {
@@ -30,6 +31,10 @@ workersRouter.post('/:role/start', (req: Request, res: Response) => {
       return;
     }
 
+    void publishWorkersChanged(projectId).catch(err => {
+      console.error('[ws] Failed to publish worker change:', err);
+    });
+
     res.json(success({
       workerId: result.workerId,
       pid: result.pid,
@@ -41,7 +46,7 @@ workersRouter.post('/:role/start', (req: Request, res: Response) => {
   }
 });
 
-workersRouter.post('/:workerId/stop', (req: Request, res: Response) => {
+workersRouter.post('/:workerId/stop', async (req: Request, res: Response) => {
   try {
     const workerId = req.params.workerId as string;
     const result = stopWorker(workerId);
@@ -51,6 +56,10 @@ workersRouter.post('/:workerId/stop', (req: Request, res: Response) => {
       return;
     }
 
+    void publishWorkersChanged().catch(err => {
+      console.error('[ws] Failed to publish worker change:', err);
+    });
+
     res.json(success({ workerId, stopped: true }));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -58,7 +67,7 @@ workersRouter.post('/:workerId/stop', (req: Request, res: Response) => {
   }
 });
 
-workersRouter.post('/:workerId/restart', (req: Request, res: Response) => {
+workersRouter.post('/:workerId/restart', async (req: Request, res: Response) => {
   try {
     const workerId = req.params.workerId as string;
     const result = restartWorker(workerId);
@@ -67,6 +76,10 @@ workersRouter.post('/:workerId/restart', (req: Request, res: Response) => {
       res.status(400).json(error(result.error || 'Failed to restart worker'));
       return;
     }
+
+    void publishWorkersChanged().catch(err => {
+      console.error('[ws] Failed to publish worker change:', err);
+    });
 
     res.json(success({
       workerId: result.workerId,

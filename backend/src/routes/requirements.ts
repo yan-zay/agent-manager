@@ -46,7 +46,8 @@ requirementsRouter.get('/', (_req: Request, res: Response) => {
 
 requirementsRouter.post('/', (req: Request, res: Response) => {
   try {
-    const { title, content } = req.body;
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
 
     if (!title || !content) {
       res.status(400).json(error('Missing required fields: title, content'));

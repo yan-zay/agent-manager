@@ -3,15 +3,15 @@
     <n-timeline v-if="logs.length > 0">
       <n-timeline-item
         v-for="log in logs"
-        :key="(log as any).id"
-        :type="logType((log as any).event_type)"
-        :title="(log as any).event_type"
-        :time="formatTime((log as any).created_at)"
+        :key="log.id"
+        :type="logType(log.event_type)"
+        :title="log.event_type"
+        :time="formatTime(log.created_at)"
       >
         <span style="font-size:12px; color:#64748b">
-          {{ (log as any).from_state }} → {{ (log as any).to_state }}
-          <template v-if="(log as any).actor_name">by {{ (log as any).actor_name }}</template>
-          <template v-if="(log as any).message"> — {{ (log as any).message }}</template>
+          {{ log.from_state }} -> {{ log.to_state }}
+          <template v-if="log.actor_name">by {{ log.actor_name }}</template>
+          <template v-if="log.message"> - {{ log.message }}</template>
         </span>
       </n-timeline-item>
     </n-timeline>
@@ -23,8 +23,9 @@
 
 <script setup lang="ts">
 import dayjs from 'dayjs';
+import type { IssueLogRow } from '../../stores/issues';
 
-defineProps<{ logs: unknown[] }>();
+defineProps<{ logs: IssueLogRow[] }>();
 
 function formatTime(t: string) { return dayjs(t).format('MM-DD HH:mm:ss'); }
 function logType(t: string): 'default' | 'info' | 'success' | 'warning' | 'error' {

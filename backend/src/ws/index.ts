@@ -4,7 +4,7 @@ import { Server, Socket } from 'socket.io';
 import { tailLogFile, parseLogLine, resolveLogPath } from '../services/log-stream-service';
 import { getAllWorkers } from '../services/worker-service';
 import { checkDispatcherRunning } from '../services/heartbeat-service';
-import { getIssuesByState } from '../services/issue-service';
+import { getIssuesByState, IssueRow } from '../services/issue-service';
 import { getRecentEvents } from '../services/issue-log-service';
 
 interface LogSubscription {
@@ -13,37 +13,102 @@ interface LogSubscription {
   stop: () => void;
 }
 
+interface EmitTarget {
+  emit(event: string, ...args: unknown[]): unknown;
+}
+
 const logSubscriptions: LogSubscription[] = [];
+const dashboardProjects = new Set<string>();
+let ioServer: Server | null = null;
+
+async function loadDashboardSnapshot(projectId: string) {
+  const [states, events, workers] = await Promise.all([
+    getIssuesByState(projectId),
+    getRecentEvents(projectId, 20),
+    getAllWorkers(),
+  ]);
+
+  return {
+    projectId,
+    states,
+    events,
+    workers,
+    dispatcherRunning: checkDispatcherRunning(),
+  };
+}
+
+async function emitDashboardSnapshot(target: EmitTarget, projectId: string) {
+  const snapshot = await loadDashboardSnapshot(projectId);
+
+  target.emit('dashboard:update', {
+    projectId,
+    states: snapshot.states,
+    workers: snapshot.workers,
+    dispatcherRunning: snapshot.dispatcherRunning,
+  });
+
+  target.emit('dashboard:events', {
+    projectId,
+    events: snapshot.events,
+  });
+}
+
+export async function publishDashboard(projectId: string): Promise<void> {
+  if (!ioServer) return;
+  const room = ioServer.to(`dashboard:${projectId}`);
+  await emitDashboardSnapshot(room, projectId);
+}
+
+export async function publishIssueChanged(issue: IssueRow, logId?: number): Promise<void> {
+  if (!ioServer) return;
+
+  ioServer.emit('issue:changed', { issue, logId });
+  ioServer.emit('issue-log:new', {
+    projectId: issue.project_id,
+    issueId: issue.id,
+    logId,
+  });
+
+  await publishDashboard(issue.project_id);
+}
+
+export async function publishWorkersChanged(projectId?: string): Promise<void> {
+  if (!ioServer) return;
+
+  ioServer.emit('worker:changed', {
+    projectId,
+    workers: getAllWorkers(),
+    dispatcherRunning: checkDispatcherRunning(),
+  });
+
+  const projects = projectId ? [projectId] : Array.from(dashboardProjects);
+  await Promise.all(projects.map(p => publishDashboard(p)));
+}
 
 export function setupWebSocket(httpServer: HttpServer): Server {
   const io = new Server(httpServer, {
     cors: { origin: true },
     serveClient: false,
   });
+  ioServer = io;
 
   io.on('connection', (socket: Socket) => {
     console.log(`[ws] Client connected: ${socket.id}`);
 
     socket.on('dashboard:subscribe', async (data: { projectId: string }) => {
-      socket.join(`dashboard:${data.projectId}`);
-
-      const [states, events, workers] = await Promise.all([
-        getIssuesByState(data.projectId),
-        getRecentEvents(data.projectId, 20),
-        getAllWorkers(),
-      ]);
-
-      socket.emit('dashboard:update', {
-        states,
-        workers,
-        dispatcherRunning: checkDispatcherRunning(),
-      });
-
-      socket.emit('dashboard:events', { events });
+      try {
+        const projectId = data?.projectId || 'ZTSB';
+        dashboardProjects.add(projectId);
+        socket.join(`dashboard:${projectId}`);
+        await emitDashboardSnapshot(socket, projectId);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        socket.emit('dashboard:error', { message });
+      }
     });
 
     socket.on('dashboard:unsubscribe', (data: { projectId: string }) => {
-      socket.leave(`dashboard:${data.projectId}`);
+      if (data?.projectId) socket.leave(`dashboard:${data.projectId}`);
     });
 
     socket.on('logs:subscribe', (data: { workerId: string }) => {

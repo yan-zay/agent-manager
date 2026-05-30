@@ -1,7 +1,14 @@
-import mysql, { Pool } from 'mysql2/promise';
+import mysql, { Pool, PoolConnection } from 'mysql2/promise';
 import { AppConfig } from './config';
 
 let pool: Pool;
+type DbParams = any[];
+
+export interface DbClient {
+  query<T = unknown>(sql: string, params?: DbParams): Promise<T[]>;
+  queryOne<T = unknown>(sql: string, params?: DbParams): Promise<T | null>;
+  execute(sql: string, params?: DbParams): Promise<{ affectedRows: number; insertId: number }>;
+}
 
 export function initDb(config: AppConfig['mysql']): Pool {
   pool = mysql.createPool({
@@ -25,10 +32,9 @@ export function getPool(): Pool {
   return pool;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function query<T = unknown>(
   sql: string,
-  params?: any[]
+  params?: DbParams
 ): Promise<T[]> {
   // Use pool.query() (text protocol) for SELECT to avoid
   // "Incorrect arguments to mysqld_stmt_execute" with LIMIT/OFFSET
@@ -37,21 +43,55 @@ export async function query<T = unknown>(
   return rows as T[];
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function queryOne<T = unknown>(
   sql: string,
-  params?: any[]
+  params?: DbParams
 ): Promise<T | null> {
   const rows = await query<T>(sql, params);
   return rows.length > 0 ? rows[0] : null;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function execute(
   sql: string,
-  params?: any[]
+  params?: DbParams
 ): Promise<{ affectedRows: number; insertId: number }> {
   const [result] = await getPool().execute(sql, params);
   const r = result as mysql.ResultSetHeader;
   return { affectedRows: r.affectedRows, insertId: r.insertId };
+}
+
+function createClient(connection: PoolConnection): DbClient {
+  return {
+    async query<T = unknown>(sql: string, params?: DbParams): Promise<T[]> {
+      const [rows] = await connection.query(sql, params);
+      return rows as T[];
+    },
+    async queryOne<T = unknown>(sql: string, params?: DbParams): Promise<T | null> {
+      const rows = await this.query<T>(sql, params);
+      return rows.length > 0 ? rows[0] : null;
+    },
+    async execute(sql: string, params?: DbParams): Promise<{ affectedRows: number; insertId: number }> {
+      const [result] = await connection.execute(sql, params);
+      const r = result as mysql.ResultSetHeader;
+      return { affectedRows: r.affectedRows, insertId: r.insertId };
+    },
+  };
+}
+
+export async function withTransaction<T>(
+  fn: (client: DbClient) => Promise<T>
+): Promise<T> {
+  const connection = await getPool().getConnection();
+
+  try {
+    await connection.beginTransaction();
+    const result = await fn(createClient(connection));
+    await connection.commit();
+    return result;
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
 }

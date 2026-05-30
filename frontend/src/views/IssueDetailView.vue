@@ -10,16 +10,16 @@
       </div>
 
       <template v-else-if="store.currentIssue">
-        <n-card :title="`#${(store.currentIssue as any).id} — ${(store.currentIssue as any).github_title || ''}`" size="small">
+        <n-card :title="`#${store.currentIssue.id} - ${store.currentIssue.github_title || ''}`" size="small">
           <n-descriptions :column="2" size="small" bordered>
             <n-descriptions-item label="State">
-              <n-tag :bordered="false" size="tiny">{{ (store.currentIssue as any).workflow_state }}</n-tag>
+              <n-tag :bordered="false" size="tiny">{{ store.currentIssue.workflow_state }}</n-tag>
             </n-descriptions-item>
-            <n-descriptions-item label="Priority">{{ (store.currentIssue as any).priority }}</n-descriptions-item>
-            <n-descriptions-item label="Type">{{ (store.currentIssue as any).issue_type }}</n-descriptions-item>
-            <n-descriptions-item label="Claimed By">{{ (store.currentIssue as any).claimed_by || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="PR">#{{ (store.currentIssue as any).current_pr_number || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="Attempt">{{ (store.currentIssue as any).attempt_count }}/{{ (store.currentIssue as any).max_attempts }}</n-descriptions-item>
+            <n-descriptions-item label="Priority">{{ store.currentIssue.priority }}</n-descriptions-item>
+            <n-descriptions-item label="Type">{{ store.currentIssue.issue_type }}</n-descriptions-item>
+            <n-descriptions-item label="Claimed By">{{ store.currentIssue.claimed_by || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="PR">#{{ store.currentIssue.current_pr_number || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="Attempt">{{ store.currentIssue.attempt_count }}/{{ store.currentIssue.max_attempts }}</n-descriptions-item>
           </n-descriptions>
         </n-card>
 
@@ -39,15 +39,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, onUnmounted } from 'vue';
 import { useRoute } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import { useIssuesStore } from '../stores/issues';
 import IssueTimeline from '../components/issues/IssueTimeline.vue';
+import { useSocket } from '../composables/useSocket';
 
 const route = useRoute();
 const store = useIssuesStore();
 const message = useMessage();
+const socket = useSocket();
 const targetState = ref<string | null>(null);
 const transitioning = ref(false);
 
@@ -61,7 +63,7 @@ async function doTransition() {
     const id = parseInt(route.params.id as string);
     const res = await store.transitionIssue(id, targetState.value);
     if (res.success) {
-      message.success(`Transition successful → ${targetState.value}`);
+      message.success(`Transition successful -> ${targetState.value}`);
       targetState.value = null;
     } else {
       message.error(res.error || 'Transition failed');
@@ -73,8 +75,35 @@ async function doTransition() {
   }
 }
 
-onMounted(() => {
-  const id = parseInt(route.params.id as string);
+function currentIssueId() {
+  return parseInt(route.params.id as string);
+}
+
+function refreshCurrentIssue() {
+  const id = currentIssueId();
   if (!isNaN(id)) store.loadIssue(id);
+}
+
+function handleIssueChanged(...args: unknown[]) {
+  const payload = args[0] as { issue?: { id?: number } };
+  if (payload.issue?.id === currentIssueId()) refreshCurrentIssue();
+}
+
+function handleIssueLogNew(...args: unknown[]) {
+  const payload = args[0] as { issueId?: number };
+  if (payload.issueId === currentIssueId()) refreshCurrentIssue();
+}
+
+onMounted(() => {
+  refreshCurrentIssue();
+  socket.connect();
+  socket.onEvent('issue:changed', handleIssueChanged);
+  socket.onEvent('issue-log:new', handleIssueLogNew);
+});
+
+onUnmounted(() => {
+  socket.offEvent('issue:changed', handleIssueChanged);
+  socket.offEvent('issue-log:new', handleIssueLogNew);
+  socket.disconnect();
 });
 </script>

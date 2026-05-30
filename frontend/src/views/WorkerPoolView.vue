@@ -49,7 +49,7 @@
         </p>
       </div>
 
-      <n-grid v-else cols="3" x-gap="12" y-gap="12">
+      <n-grid v-else cols="1 m:2 l:3" responsive="screen" x-gap="12" y-gap="12">
         <n-grid-item v-for="w in filteredWorkers" :key="w.workerId">
           <n-card size="small" :style="cardStyle(w.status)">
             <template #header>
@@ -67,12 +67,12 @@
               </n-space>
             </template>
             <n-descriptions :column="1" size="small" label-placement="left">
-              <n-descriptions-item label="PID">{{ w.pid || '—' }}</n-descriptions-item>
+              <n-descriptions-item label="PID">{{ w.pid || '-' }}</n-descriptions-item>
               <n-descriptions-item label="Heartbeat">
-                {{ w.lastHeartbeat ? formatTime(w.lastHeartbeat) : '—' }}
+                {{ w.lastHeartbeat ? formatTime(w.lastHeartbeat) : '-' }}
               </n-descriptions-item>
               <n-descriptions-item label="Issue">
-                {{ w.currentIssueId ? '#' + w.currentIssueId : '—' }}
+                {{ w.currentIssueId ? '#' + w.currentIssueId : '-' }}
               </n-descriptions-item>
             </n-descriptions>
             <template #action>
@@ -81,7 +81,7 @@
                 <n-button size="tiny" @click="restart(w.workerId)" :loading="restartingId === w.workerId">Restart</n-button>
               </n-space>
               <n-text v-else depth="3" style="font-size:12px">
-                External — use taskkill to stop
+                External - use taskkill to stop
               </n-text>
             </template>
           </n-card>
@@ -92,16 +92,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { useMessage } from 'naive-ui';
-import { useWorkersStore } from '../stores/workers';
+import { useWorkersStore, type WorkerSummary } from '../stores/workers';
+import { useSocket } from '../composables/useSocket';
 
 dayjs.extend(relativeTime);
 
 const store = useWorkersStore();
 const message = useMessage();
+const socket = useSocket();
 const roleFilter = ref('all');
 const showStopped = ref(false);
 const startingB = ref(false);
@@ -110,29 +112,29 @@ const stoppingId = ref<string | null>(null);
 const restartingId = ref<string | null>(null);
 
 const activeCount = computed(() =>
-  store.workers.filter((w: any) => w.status !== 'stopped').length
+  store.workers.filter(w => w.status !== 'stopped').length
 );
 const stoppedCount = computed(() =>
-  store.workers.filter((w: any) => w.status === 'stopped').length
+  store.workers.filter(w => w.status === 'stopped').length
 );
 
 const roleCounts = computed(() => {
   const counts: Record<string, number> = { A: 0, B: 0, C: 0, D: 0 };
-  for (const w of store.workers as any[]) {
+  for (const w of store.workers) {
     if (counts[w.role] !== undefined) counts[w.role]++;
   }
   return counts;
 });
 
 const filteredWorkers = computed(() => {
-  let list = store.workers as any[];
+  let list = store.workers as WorkerSummary[];
   if (roleFilter.value !== 'all') {
     list = list.filter(w => w.role === roleFilter.value);
   }
   if (!showStopped.value) {
     const active = list.filter(w => w.status !== 'stopped');
     if (active.length > 0) return active;
-    // No active workers in this filter — show all so user can see what exists
+    // No active workers in this filter; show all so user can see what exists.
   }
   return list;
 });
@@ -174,7 +176,7 @@ async function startB() {
   try {
     const res = await store.startWorker('B');
     if (res.success) {
-      message.success(`B worker started (PID: ${(res.data as any)?.pid})`);
+      message.success(`B worker started (PID: ${(res.data as { pid?: number })?.pid})`);
     } else {
       message.error(res.error || 'Failed to start B worker');
     }
@@ -190,7 +192,7 @@ async function startC() {
   try {
     const res = await store.startWorker('C');
     if (res.success) {
-      message.success(`C worker started (PID: ${(res.data as any)?.pid})`);
+      message.success(`C worker started (PID: ${(res.data as { pid?: number })?.pid})`);
     } else {
       message.error(res.error || 'Failed to start C worker');
     }
@@ -233,5 +235,18 @@ async function restart(id: string) {
   }
 }
 
-onMounted(() => store.loadWorkers());
+function handleWorkerChanged() {
+  store.loadWorkers();
+}
+
+onMounted(() => {
+  store.loadWorkers();
+  socket.connect();
+  socket.onEvent('worker:changed', handleWorkerChanged);
+});
+
+onUnmounted(() => {
+  socket.offEvent('worker:changed', handleWorkerChanged);
+  socket.disconnect();
+});
 </script>

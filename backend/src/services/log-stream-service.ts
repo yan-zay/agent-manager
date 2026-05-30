@@ -110,6 +110,10 @@ export function tailLogFile(
 }
 
 export function resolveLogPath(workerId: string): string | null {
+  if (!fs.existsSync(PATHS.logsDir)) {
+    return null;
+  }
+
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const fileName = `${workerId}-${today}.log`;
   const filePath = path.join(PATHS.logsDir, fileName);

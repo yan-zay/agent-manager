@@ -21,7 +21,8 @@
     :data="store.issues"
     :loading="store.isLoading"
     :pagination="pagination"
-    :row-key="(row: any) => row.id"
+    :row-key="(row: IssueRow) => row.id"
+    :row-props="rowProps"
     size="small"
     @update:page="onPageChange"
     @update:page-size="onPageSizeChange"
@@ -29,17 +30,21 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, h } from 'vue';
+import { ref, computed, onMounted, onUnmounted, h } from 'vue';
 import { useRouter } from 'vue-router';
-import { NTag } from 'naive-ui';
+import { NButton, NTag } from 'naive-ui';
+import type { DataTableColumns, TagProps } from 'naive-ui';
 import IssueFilters from '../components/issues/IssueFilters.vue';
-import { useIssuesStore } from '../stores/issues';
+import { useIssuesStore, type IssueRow } from '../stores/issues';
+import { useSocket } from '../composables/useSocket';
 
 const store = useIssuesStore();
 const router = useRouter();
+const socket = useSocket();
 
 const currentPage = ref(1);
 const pageSize = ref(20);
+type TagType = NonNullable<TagProps['type']>;
 
 const pagination = computed(() => ({
   page: currentPage.value,
@@ -49,13 +54,13 @@ const pagination = computed(() => ({
   pageSizes: [10, 20, 50],
 }));
 
-const columns = [
+const columns: DataTableColumns<IssueRow> = [
   { title: '#', key: 'id', width: 60 },
   { title: 'Title', key: 'github_title', ellipsis: { tooltip: true },
-    render(row: any) { return row.github_title || `Issue #${row.github_issue_number}`; } },
+    render(row) { return row.github_title || `Issue #${row.github_issue_number}`; } },
   { title: 'State', key: 'workflow_state', width: 150,
-    render(row: any) {
-      const colorMap: Record<string, string> = {
+    render(row) {
+      const colorMap: Record<string, TagType> = {
         'ready_dev': 'info', 'ready_review': 'info', 'dev_ing': 'info', 'review_ing': 'info',
         'changes_requested': 'warning', 'waiting_merge': 'success',
         'completed': 'default', 'blocked': 'error', 'cancelled': 'default', 'new': 'default',
@@ -66,14 +71,27 @@ const columns = [
   },
   { title: 'Type', key: 'issue_type', width: 80 },
   { title: 'Priority', key: 'priority', width: 80,
-    render(row: any) {
-      const colorMap: Record<string, string> = { P0: 'error', P1: 'warning', P2: 'info', P3: 'default' };
+    render(row) {
+      const colorMap: Record<string, TagType> = { P0: 'error', P1: 'warning', P2: 'info', P3: 'default' };
       return h(NTag, { bordered: false, size: 'tiny', type: colorMap[row.priority] || 'default' },
         () => row.priority);
     }
   },
   { title: 'Claimed', key: 'claimed_by', width: 100,
-    render(row: any) { return row.claimed_by || '-'; } },
+    render(row) { return row.claimed_by || '-'; } },
+  { title: '', key: 'actions', width: 90,
+    render(row) {
+      return h(NButton, {
+        text: true,
+        type: 'primary',
+        size: 'tiny',
+        onClick: (event: MouseEvent) => {
+          event.stopPropagation();
+          router.push(`/issues/${row.id}`);
+        },
+      }, () => 'Details');
+    }
+  },
 ];
 
 const currentFilters = ref({} as Record<string, string>);
@@ -103,7 +121,25 @@ function onPageSizeChange(size: number) {
   loadCurrentPage();
 }
 
+function rowProps(row: IssueRow) {
+  return {
+    style: 'cursor:pointer',
+    onClick: () => router.push(`/issues/${row.id}`),
+  };
+}
+
+function handleIssueChanged() {
+  loadCurrentPage();
+}
+
 onMounted(() => {
   loadCurrentPage();
+  socket.connect();
+  socket.onEvent('issue:changed', handleIssueChanged);
+});
+
+onUnmounted(() => {
+  socket.offEvent('issue:changed', handleIssueChanged);
+  socket.disconnect();
 });
 </script>

@@ -1,4 +1,4 @@
-import { query, queryOne, execute } from '../db';
+import { DbClient, query, execute } from '../db';
 
 export interface IssueLogRow {
   id: number;
@@ -34,8 +34,9 @@ export interface WriteLogParams {
   payload?: Record<string, unknown> | null;
 }
 
-export async function writeLog(params: WriteLogParams): Promise<number> {
-  const result = await execute(
+export async function writeLog(params: WriteLogParams, client?: DbClient): Promise<number> {
+  const executor = client || { execute };
+  const result = await executor.execute(
     `INSERT INTO issues_log
      (issue_id, project_id, github_repo, github_issue_number,
       event_type, from_state, to_state, actor_role, actor_name,

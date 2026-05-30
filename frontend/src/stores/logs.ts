@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import { useApi } from '../composables/useApi';
 
 export interface LogLine {
+  id?: number;
   timestamp: string;
   level: 'error' | 'warn' | 'info';
   worker: string;
@@ -17,6 +18,7 @@ export const useLogsStore = defineStore('logs', () => {
   const error = ref<string | null>(null);
   const autoScroll = ref(true);
   const api = useApi();
+  let nextLineId = 1;
 
   async function loadFiles() {
     const res = await api.getLogFiles();
@@ -24,7 +26,7 @@ export const useLogsStore = defineStore('logs', () => {
   }
 
   function addLine(line: LogLine) {
-    lines.value.push(line);
+    lines.value.push({ ...line, id: nextLineId++ });
     if (lines.value.length > maxLines) {
       lines.value = lines.value.slice(-maxLines);
     }

@@ -5,11 +5,11 @@
         v-for="event in events.slice(0, 20)"
         :key="event.id"
         :type="eventTypeColor(event.event_type)"
-        :title="`#${event.github_issue_number} — ${event.event_type}`"
+        :title="`#${event.github_issue_number} - ${event.event_type}`"
         :time="formatTime(event.created_at)"
       >
         <span style="font-size:12px; color:#64748b">
-          {{ event.from_state }} → {{ event.to_state }}
+          {{ event.from_state }} -> {{ event.to_state }}
           <template v-if="event.message">{{ event.message }}</template>
         </span>
       </n-timeline-item>
@@ -27,9 +27,9 @@ interface FactoryEvent {
   id: number;
   event_type: string;
   github_issue_number: number;
-  from_state: string;
-  to_state: string;
-  message?: string;
+  from_state: string | null;
+  to_state: string | null;
+  message?: string | null;
   created_at: string;
 }
 

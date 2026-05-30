@@ -147,7 +147,11 @@ export function stopWorker(workerId: string): StopWorkerResult {
     return { success: true };
   }
 
-  killProcess(entry.pid);
+  const killResult = killProcess(entry.pid);
+  if (!killResult.success) {
+    return { success: false, error: killResult.error || `Failed to stop worker ${workerId}` };
+  }
+
   removeWorker(workerId);
   return { success: true };
 }

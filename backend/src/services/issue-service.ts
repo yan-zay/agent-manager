@@ -1,4 +1,5 @@
-import { query, queryOne, execute } from '../db';
+import { query, queryOne, execute, withTransaction } from '../db';
+import { writeLog } from './issue-log-service';
 
 // State machine: legal transitions
 const ALLOWED_TRANSITIONS: Record<string, string[]> = {
@@ -14,7 +15,7 @@ const ALLOWED_TRANSITIONS: Record<string, string[]> = {
 
 const ANY_TO = ['blocked', 'cancelled'];
 
-function isValidTransition(from: string, to: string): boolean {
+export function isValidTransition(from: string, to: string): boolean {
   const allowed = ALLOWED_TRANSITIONS[from] || [];
   if (allowed.includes(to)) return true;
   if (ANY_TO.includes(to)) return true;
@@ -104,6 +105,7 @@ export interface TransitionResult {
   success: boolean;
   error?: string;
   issue?: IssueRow;
+  logId?: number;
 }
 
 export async function transitionIssue(
@@ -120,7 +122,7 @@ export async function transitionIssue(
   if (!isValidTransition(fromState, toState)) {
     return {
       success: false,
-      error: `Invalid transition: ${fromState} → ${toState} is not allowed`,
+      error: `Invalid transition: ${fromState} -> ${toState} is not allowed`,
     };
   }
 
@@ -158,9 +160,81 @@ export async function transitionIssue(
 
 export function getTransitionError(fromState: string, toState: string): string | null {
   if (!isValidTransition(fromState, toState)) {
-    return `Invalid transition: ${fromState} → ${toState} is not allowed`;
+    return `Invalid transition: ${fromState} -> ${toState} is not allowed`;
   }
   return null;
+}
+
+export async function transitionIssueWithAudit(
+  issueId: number,
+  toState: string
+): Promise<TransitionResult> {
+  return withTransaction(async (client) => {
+    const issue = await client.queryOne<IssueRow>(
+      'SELECT * FROM issues WHERE id = ? FOR UPDATE',
+      [issueId]
+    );
+
+    if (!issue) {
+      return { success: false, error: `Issue #${issueId} not found` };
+    }
+
+    const fromState = issue.workflow_state;
+
+    if (!isValidTransition(fromState, toState)) {
+      return {
+        success: false,
+        error: `Invalid transition: ${fromState} -> ${toState} is not allowed`,
+      };
+    }
+
+    if (fromState === 'waiting_merge' && toState === 'completed' && !issue.current_pr_number) {
+      return {
+        success: false,
+        error: 'Cannot complete: no PR associated with this issue',
+      };
+    }
+
+    const result = await client.execute(
+      `UPDATE issues
+       SET workflow_state = ?,
+           claimed_by = NULL,
+           claimed_by_role = NULL,
+           claim_token = NULL,
+           claim_expires_at = NULL,
+           updated_at = NOW(3)
+       WHERE id = ? AND workflow_state = ?`,
+      [toState, issueId, fromState]
+    );
+
+    if (result.affectedRows !== 1) {
+      return {
+        success: false,
+        error: `Transition failed: expected state '${fromState}' but issue was modified by another process`,
+      };
+    }
+
+    const updatedIssue = await client.queryOne<IssueRow>('SELECT * FROM issues WHERE id = ?', [issueId]);
+    if (!updatedIssue) {
+      throw new Error(`Issue #${issueId} disappeared after transition`);
+    }
+
+    const logId = await writeLog({
+      issue_id: issueId,
+      project_id: issue.project_id,
+      github_repo: issue.github_repo,
+      github_issue_number: issue.github_issue_number,
+      event_type: 'state_changed',
+      from_state: fromState,
+      to_state: toState,
+      actor_role: 'human',
+      actor_name: 'ai_factory-manager',
+      message: `Manual transition: ${fromState} -> ${toState}`,
+      payload: { source: 'ai_factory-manager', method: 'POST /issues/:id/transition' },
+    }, client);
+
+    return { success: true, issue: updatedIssue, logId };
+  });
 }
 
 export async function getIssuesByState(projectId: string) {
