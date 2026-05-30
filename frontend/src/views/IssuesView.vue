@@ -1,44 +1,53 @@
 <template>
-  <AppLayout>
-    <div class="page-header">
-      <h1>Issues</h1>
-    </div>
+  <div class="page-header">
+    <h1>Issues</h1>
+  </div>
 
-    <IssueFilters @search="onSearch" style="margin-bottom:16px" />
+  <IssueFilters @search="onSearch" style="margin-bottom:16px" />
 
-    <div v-if="store.error" class="error-state">
-      <n-alert type="error" :title="store.error" />
-    </div>
+  <div v-if="store.error" class="error-state">
+    <n-alert type="error" :title="store.error" />
+  </div>
 
-    <div v-else-if="!store.isLoading && store.issues.length === 0" class="empty-state">
-      <div class="icon">📋</div>
-      <p>暂无 Issues</p>
-      <p style="font-size:12px; margin-top:8px">等待 D-dispatcher 从 GitHub 同步</p>
-    </div>
+  <div v-else-if="!store.isLoading && store.issues.length === 0" class="empty-state">
+    <div class="icon">📋</div>
+    <p>暂无 Issues</p>
+    <p style="font-size:12px; margin-top:8px">等待 D-dispatcher 从 GitHub 同步</p>
+  </div>
 
-    <n-data-table
-      v-else
-      :columns="columns"
-      :data="store.issues"
-      :loading="store.isLoading"
-      :pagination="{ page: 1, pageSize: 20, itemCount: store.total }"
-      :row-key="(row: any) => row.id"
-      size="small"
-      @update:page="onPageChange"
-    />
-  </AppLayout>
+  <n-data-table
+    v-else
+    :columns="columns"
+    :data="store.issues"
+    :loading="store.isLoading"
+    :pagination="pagination"
+    :row-key="(row: any) => row.id"
+    size="small"
+    @update:page="onPageChange"
+    @update:page-size="onPageSizeChange"
+  />
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, h } from 'vue';
+import { ref, reactive, computed, onMounted, h } from 'vue';
 import { useRouter } from 'vue-router';
 import { NTag } from 'naive-ui';
-import AppLayout from '../components/layout/AppLayout.vue';
 import IssueFilters from '../components/issues/IssueFilters.vue';
 import { useIssuesStore } from '../stores/issues';
 
 const store = useIssuesStore();
 const router = useRouter();
+
+const currentPage = ref(1);
+const pageSize = ref(20);
+
+const pagination = computed(() => ({
+  page: currentPage.value,
+  pageSize: pageSize.value,
+  itemCount: store.total,
+  showSizePicker: true,
+  pageSizes: [10, 20, 50],
+}));
 
 const columns = [
   { title: '#', key: 'id', width: 60 },
@@ -67,19 +76,34 @@ const columns = [
     render(row: any) { return row.claimed_by || '-'; } },
 ];
 
-const currentFilters = ref({ page: 1, limit: 20 } as Record<string, string | number>);
+const currentFilters = ref({} as Record<string, string>);
+
+function loadCurrentPage() {
+  store.loadIssues({
+    ...currentFilters.value,
+    page: currentPage.value,
+    limit: pageSize.value,
+  });
+}
 
 function onSearch(filters: Record<string, string>) {
-  currentFilters.value = { ...currentFilters.value, ...filters, page: 1 };
-  store.loadIssues(currentFilters.value);
+  currentFilters.value = filters;
+  currentPage.value = 1;
+  loadCurrentPage();
 }
 
 function onPageChange(page: number) {
-  currentFilters.value.page = page;
-  store.loadIssues(currentFilters.value);
+  currentPage.value = page;
+  loadCurrentPage();
+}
+
+function onPageSizeChange(size: number) {
+  pageSize.value = size;
+  currentPage.value = 1;
+  loadCurrentPage();
 }
 
 onMounted(() => {
-  store.loadIssues({ page: 1, limit: 20 });
+  loadCurrentPage();
 });
 </script>

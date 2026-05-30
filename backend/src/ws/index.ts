@@ -3,6 +3,7 @@ import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import { tailLogFile, parseLogLine, resolveLogPath } from '../services/log-stream-service';
 import { getAllWorkers } from '../services/worker-service';
+import { checkDispatcherRunning } from '../services/heartbeat-service';
 import { getIssuesByState } from '../services/issue-service';
 import { getRecentEvents } from '../services/issue-log-service';
 
@@ -35,7 +36,7 @@ export function setupWebSocket(httpServer: HttpServer): Server {
       socket.emit('dashboard:update', {
         states,
         workers,
-        dispatcherRunning: workers.length > 0,
+        dispatcherRunning: checkDispatcherRunning(),
       });
 
       socket.emit('dashboard:events', { events });
@@ -47,6 +48,17 @@ export function setupWebSocket(httpServer: HttpServer): Server {
 
     socket.on('logs:subscribe', (data: { workerId: string }) => {
       const workerId = data.workerId;
+
+      // Prevent duplicate subscriptions
+      const existing = logSubscriptions.filter(
+        s => s.socketId === socket.id && s.workerId === workerId
+      );
+      for (const sub of existing) {
+        sub.stop();
+        const idx = logSubscriptions.indexOf(sub);
+        if (idx !== -1) logSubscriptions.splice(idx, 1);
+      }
+
       const logPath = resolveLogPath(workerId);
 
       if (!logPath) {

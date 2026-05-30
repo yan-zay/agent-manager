@@ -1,4 +1,4 @@
-import mysql, { Pool, PoolConnection } from 'mysql2/promise';
+import mysql, { Pool } from 'mysql2/promise';
 import { AppConfig } from './config';
 
 let pool: Pool;
@@ -30,7 +30,10 @@ export async function query<T = unknown>(
   sql: string,
   params?: any[]
 ): Promise<T[]> {
-  const [rows] = await getPool().execute(sql, params);
+  // Use pool.query() (text protocol) for SELECT to avoid
+  // "Incorrect arguments to mysqld_stmt_execute" with LIMIT/OFFSET
+  // on certain MySQL versions.
+  const [rows] = await getPool().query(sql, params);
   return rows as T[];
 }
 

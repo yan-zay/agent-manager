@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  <div>
     <n-button text @click="$router.push('/issues')" style="margin-bottom:16px">
       ← Back to Issues
     </n-button>
@@ -26,7 +26,7 @@
         <n-card title="Manual Transition" size="small" style="margin-top:16px">
           <n-space>
             <n-select v-model:value="targetState" :options="transitionOptions" placeholder="Select target state..." style="width:200px" size="small" />
-            <n-button type="primary" size="small" @click="doTransition" :disabled="!targetState">
+            <n-button type="primary" size="small" @click="doTransition" :disabled="!targetState" :loading="transitioning">
               Execute Transition
             </n-button>
           </n-space>
@@ -35,29 +35,41 @@
         <IssueTimeline :logs="store.issueLogs" style="margin-top:16px" />
       </template>
     </n-spin>
-  </AppLayout>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
+import { useMessage } from 'naive-ui';
 import { useIssuesStore } from '../stores/issues';
-import AppLayout from '../components/layout/AppLayout.vue';
 import IssueTimeline from '../components/issues/IssueTimeline.vue';
 
 const route = useRoute();
 const store = useIssuesStore();
+const message = useMessage();
 const targetState = ref<string | null>(null);
+const transitioning = ref(false);
 
 const transitionStates = ['blocked', 'cancelled', 'ready_dev', 'ready_review', 'waiting_merge', 'completed'];
 const transitionOptions = transitionStates.map(s => ({ label: s, value: s }));
 
 async function doTransition() {
   if (!targetState.value) return;
-  const id = parseInt(route.params.id as string);
-  const res = await store.transitionIssue(id, targetState.value);
-  if (res.success) {
-    targetState.value = null;
+  transitioning.value = true;
+  try {
+    const id = parseInt(route.params.id as string);
+    const res = await store.transitionIssue(id, targetState.value);
+    if (res.success) {
+      message.success(`Transition successful → ${targetState.value}`);
+      targetState.value = null;
+    } else {
+      message.error(res.error || 'Transition failed');
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : 'Transition failed');
+  } finally {
+    transitioning.value = false;
   }
 }
 

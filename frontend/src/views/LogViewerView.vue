@@ -1,11 +1,18 @@
 <template>
-  <AppLayout>
+  <div>
     <div class="page-header">
       <h1>Logs</h1>
     </div>
 
     <n-space style="margin-bottom:16px" :size="12" align="center">
-      <n-select v-model:value="selectedWorker" :options="workerOptions" placeholder="Select worker..." style="width:180px" size="small" />
+      <n-select
+        v-model:value="selectedWorker"
+        :options="workerOptions"
+        placeholder="Select worker..."
+        style="width:200px"
+        size="small"
+        filterable
+      />
       <n-select v-model:value="levelFilter" :options="levelOptions" placeholder="All levels" style="width:120px" size="small" clearable />
       <n-input v-model:value="keywordFilter" placeholder="Keyword..." style="width:160px" size="small" clearable />
       <n-switch v-model:value="store.autoScroll">
@@ -13,6 +20,7 @@
         <template #unchecked>Auto-scroll OFF</template>
       </n-switch>
       <n-button size="small" @click="store.clearLines()">Clear</n-button>
+      <n-text depth="3" style="font-size:12px">{{ filteredLines.length }} lines</n-text>
     </n-space>
 
     <n-card size="small" content-style="padding:0">
@@ -28,30 +36,30 @@
         </div>
       </div>
     </n-card>
-  </AppLayout>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import dayjs from 'dayjs';
-import AppLayout from '../components/layout/AppLayout.vue';
-import { useLogsStore } from '../stores/logs';
+import { useLogsStore, type LogLine } from '../stores/logs';
 import { useSocket } from '../composables/useSocket';
+import { useApi } from '../composables/useApi';
 
 const store = useLogsStore();
-const { connect, disconnect, onEvent, subscribe } = useSocket();
+const api = useApi();
+const { connect, disconnect, onEvent, offEvent, subscribe } = useSocket();
 
 const selectedWorker = ref<string | null>(null);
 const levelFilter = ref<string | null>(null);
 const keywordFilter = ref('');
 const logContainer = ref<HTMLElement | null>(null);
-
-const workerOptions = [
-  { label: 'B-01', value: 'B-01' }, { label: 'C-01', value: 'C-01' }, { label: 'D-01', value: 'D-01' },
-];
+const workerOptions = ref<Array<{ label: string; value: string }>>([]);
 
 const levelOptions = [
-  { label: 'ERROR', value: 'error' }, { label: 'WARN', value: 'warn' }, { label: 'INFO', value: 'info' },
+  { label: 'ERROR', value: 'error' },
+  { label: 'WARN', value: 'warn' },
+  { label: 'INFO', value: 'info' },
 ];
 
 const filteredLines = computed(() => {
@@ -77,16 +85,49 @@ watch(selectedWorker, (newVal, oldVal) => {
   if (newVal) subscribe('logs:subscribe', { workerId: newVal });
 });
 
-function formatTime(t: string) { return dayjs(t).format('HH:mm:ss'); }
+function formatTime(t: string) {
+  const d = dayjs(t);
+  return d.isValid() ? d.format('HH:mm:ss') : '--:--:--';
+}
+
+function handleLogLine(line: unknown) {
+  store.addLine(line as LogLine);
+}
+
+function handleLogError(err: unknown) {
+  console.error('Log stream error:', err);
+}
+
+async function loadWorkerOptions() {
+  try {
+    const res = await api.getLogWorkers();
+    if (res.success && Array.isArray(res.data)) {
+      workerOptions.value = (res.data as any[]).map(w => ({
+        label: `${w.workerId} (${w.role}) — ${w.status}`,
+        value: w.workerId,
+      }));
+    }
+  } catch {
+    // Fallback: use default options
+    workerOptions.value = [
+      { label: 'B-01', value: 'B-01' },
+      { label: 'C-01', value: 'C-01' },
+      { label: 'D-01', value: 'D-01' },
+    ];
+  }
+}
 
 onMounted(() => {
   connect();
-  onEvent('log:line', (line: unknown) => store.addLine(line as any));
-  onEvent('log:error', (err: unknown) => console.error('Log stream error:', err));
+  loadWorkerOptions();
+  onEvent('log:line', handleLogLine);
+  onEvent('log:error', handleLogError);
 });
 
 onUnmounted(() => {
   if (selectedWorker.value) subscribe('logs:unsubscribe', { workerId: selectedWorker.value });
+  offEvent('log:line', handleLogLine);
+  offEvent('log:error', handleLogError);
   disconnect();
 });
 </script>

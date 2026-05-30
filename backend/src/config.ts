@@ -57,8 +57,8 @@ function loadProjectsConfig(): ProjectConfig[] {
 
 export function loadConfig(): AppConfig {
   return {
-    port: 3001,
-    host: 'localhost',
+    port: parseInt(process.env.AI_FACTORY_MANAGER_PORT || '3001', 10),
+    host: process.env.AI_FACTORY_MANAGER_HOST || 'localhost',
     mysql: loadMysqlConfig(),
     projects: loadProjectsConfig(),
   };

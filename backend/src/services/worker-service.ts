@@ -5,7 +5,7 @@ import {
   addWorker, removeWorker, getManagedWorkers,
   getNextWorkerIndex, RegistryEntry,
 } from './worker-registry';
-import { scanWorkerHeartbeats, checkDispatcherRunning } from './heartbeat-service';
+import { scanWorkerHeartbeats, scanLogWorkers, checkDispatcherRunning } from './heartbeat-service';
 
 export interface WorkerSummary {
   workerId: string;
@@ -22,9 +22,13 @@ export interface WorkerSummary {
 export function getAllWorkers(): WorkerSummary[] {
   const managed = getManagedWorkers();
   const heartbeats = scanWorkerHeartbeats();
+  const logWorkers = scanLogWorkers();
   const summary: WorkerSummary[] = [];
+  const seen = new Set<string>();
 
+  // 1. Managed workers (started by Manager)
   for (const [id, entry] of Object.entries(managed)) {
+    seen.add(id);
     const hb = heartbeats.find(h => h.workerId === id);
     summary.push({
       workerId: id,
@@ -39,21 +43,45 @@ export function getAllWorkers(): WorkerSummary[] {
     });
   }
 
+  // 2. Workers from heartbeat files (run/workers/*.json, *.claude.json, *-heartbeat.ps1)
   for (const hb of heartbeats) {
-    if (!managed[hb.workerId]) {
-      summary.push({
-        workerId: hb.workerId,
-        role: hb.role,
-        index: hb.index,
-        status: hb.status,
-        managed: false,
-        pid: null,
-        startedAt: null,
-        lastHeartbeat: hb.lastHeartbeat,
-        currentIssueId: hb.currentIssueId,
-      });
-    }
+    if (seen.has(hb.workerId)) continue;
+    seen.add(hb.workerId);
+    summary.push({
+      workerId: hb.workerId,
+      role: hb.role,
+      index: hb.index,
+      status: hb.status,
+      managed: false,
+      pid: null,
+      startedAt: null,
+      lastHeartbeat: hb.lastHeartbeat,
+      currentIssueId: hb.currentIssueId,
+    });
   }
+
+  // 3. Workers discovered from log files (logs/{role}-{index}-{date}.log)
+  for (const lw of logWorkers) {
+    if (seen.has(lw.workerId)) continue;
+    seen.add(lw.workerId);
+    summary.push({
+      workerId: lw.workerId,
+      role: lw.role,
+      index: lw.index,
+      status: lw.status,
+      managed: false,
+      pid: null,
+      startedAt: null,
+      lastHeartbeat: lw.lastHeartbeat,
+      currentIssueId: null,
+    });
+  }
+
+  // Sort by role then index
+  summary.sort((a, b) => {
+    if (a.role !== b.role) return a.role.localeCompare(b.role);
+    return parseInt(a.index) - parseInt(b.index);
+  });
 
   return summary;
 }
@@ -90,6 +118,7 @@ export function startWorker(role: 'B' | 'C', projectId: string): StartWorkerResu
       index,
       pid: child.pid,
       startedAt: new Date().toISOString(),
+      projectId,
       managedBy: 'ai_factory-manager',
     });
 
@@ -132,7 +161,7 @@ export function restartWorker(workerId: string): StartWorkerResult {
   }
 
   stopWorker(workerId);
-  return startWorker(entry.role, 'ZTSB');
+  return startWorker(entry.role, entry.projectId || 'ZTSB');
 }
 
 export { checkDispatcherRunning };

@@ -8,6 +8,7 @@ export interface RegistryEntry {
   index: string;
   pid: number;
   startedAt: string;
+  projectId?: string;
   managedBy: 'ai_factory-manager';
 }
 

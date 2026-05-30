@@ -1,27 +1,24 @@
 <template>
-  <AppLayout>
-    <div class="page-header"><h1>New Requirement</h1></div>
+  <div class="page-header"><h1>New Requirement</h1></div>
 
-    <n-card size="small" style="max-width:720px">
-      <n-form>
-        <n-form-item label="Title" required>
-          <n-input v-model:value="title" placeholder="需求标题（如：ZTSB 用户 CRUD）" />
-        </n-form-item>
-        <n-form-item label="Description" required>
-          <n-input v-model:value="content" type="textarea" :rows="12" placeholder="详细描述需求内容..." />
-        </n-form-item>
-        <n-button type="primary" @click="submit" :loading="submitting">
-          Create Request File
-        </n-button>
-      </n-form>
-      <n-alert v-if="resultMsg" :type="resultType" :title="resultMsg" style="margin-top:16px" />
-    </n-card>
-  </AppLayout>
+  <n-card size="small" style="max-width:720px">
+    <n-form>
+      <n-form-item label="Title" required>
+        <n-input v-model:value="title" placeholder="需求标题（如：ZTSB 用户 CRUD）" />
+      </n-form-item>
+      <n-form-item label="Description" required>
+        <n-input v-model:value="content" type="textarea" :rows="12" placeholder="详细描述需求内容..." />
+      </n-form-item>
+      <n-button type="primary" @click="submit" :loading="submitting">
+        Create Request File
+      </n-button>
+    </n-form>
+    <n-alert v-if="resultMsg" :type="resultType" :title="resultMsg" style="margin-top:16px" />
+  </n-card>
 </template>
 
 <script setup lang="ts">
 import { ref } from 'vue';
-import AppLayout from '../components/layout/AppLayout.vue';
 import { useApi } from '../composables/useApi';
 
 const api = useApi();

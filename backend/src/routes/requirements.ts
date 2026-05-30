@@ -53,6 +53,16 @@ requirementsRouter.post('/', (req: Request, res: Response) => {
       return;
     }
 
+    if (title.length > 200) {
+      res.status(400).json(error('Title too long (max 200 chars)'));
+      return;
+    }
+
+    if (content.length > 50000) {
+      res.status(400).json(error('Content too long (max 50000 chars)'));
+      return;
+    }
+
     if (!fs.existsSync(PATHS.requirementsDir)) {
       fs.mkdirSync(PATHS.requirementsDir, { recursive: true });
     }

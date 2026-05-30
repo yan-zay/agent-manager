@@ -45,16 +45,24 @@ export const useDashboardStore = defineStore('dashboard', () => {
   }
 
   async function loadEvents() {
-    const res = await api.getRecentEvents(state.value.projectId);
-    if (res.success) state.value.recentEvents = (res.data as unknown[]) || [];
+    try {
+      const res = await api.getRecentEvents(state.value.projectId);
+      if (res.success) state.value.recentEvents = (res.data as unknown[]) || [];
+    } catch {
+      // Non-critical: dashboard still usable without events
+    }
   }
 
   async function loadWorkers() {
-    const res = await api.getWorkerSummary(state.value.projectId);
-    if (res.success) {
-      const data = res.data as Record<string, unknown>;
-      state.value.workers = (data.workers as unknown[]) || [];
-      state.value.dispatcherRunning = (data.dispatcherRunning as boolean) || false;
+    try {
+      const res = await api.getWorkerSummary(state.value.projectId);
+      if (res.success) {
+        const data = res.data as Record<string, unknown>;
+        state.value.workers = (data.workers as unknown[]) || [];
+        state.value.dispatcherRunning = (data.dispatcherRunning as boolean) || false;
+      }
+    } catch {
+      // Non-critical: dashboard still usable without worker data
     }
   }
 

@@ -9,6 +9,7 @@ const ALLOWED_TRANSITIONS: Record<string, string[]> = {
   'review_ing': ['waiting_merge', 'changes_requested', 'blocked'],
   'changes_requested': ['ready_dev'],
   'waiting_merge': ['completed', 'blocked'],
+  'blocked': ['ready_dev', 'ready_review'],
 };
 
 const ANY_TO = ['blocked', 'cancelled'];
