@@ -1,0 +1,68 @@
+<template>
+  <AppLayout>
+    <n-button text @click="$router.push('/issues')" style="margin-bottom:16px">
+      ← Back to Issues
+    </n-button>
+
+    <n-spin :show="store.isLoading">
+      <div v-if="store.error">
+        <n-alert type="error" :title="store.error" />
+      </div>
+
+      <template v-else-if="store.currentIssue">
+        <n-card :title="`#${(store.currentIssue as any).id} — ${(store.currentIssue as any).github_title || ''}`" size="small">
+          <n-descriptions :column="2" size="small" bordered>
+            <n-descriptions-item label="State">
+              <n-tag :bordered="false" size="tiny">{{ (store.currentIssue as any).workflow_state }}</n-tag>
+            </n-descriptions-item>
+            <n-descriptions-item label="Priority">{{ (store.currentIssue as any).priority }}</n-descriptions-item>
+            <n-descriptions-item label="Type">{{ (store.currentIssue as any).issue_type }}</n-descriptions-item>
+            <n-descriptions-item label="Claimed By">{{ (store.currentIssue as any).claimed_by || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="PR">#{{ (store.currentIssue as any).current_pr_number || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="Attempt">{{ (store.currentIssue as any).attempt_count }}/{{ (store.currentIssue as any).max_attempts }}</n-descriptions-item>
+          </n-descriptions>
+        </n-card>
+
+        <n-card title="Manual Transition" size="small" style="margin-top:16px">
+          <n-space>
+            <n-select v-model:value="targetState" :options="transitionOptions" placeholder="Select target state..." style="width:200px" size="small" />
+            <n-button type="primary" size="small" @click="doTransition" :disabled="!targetState">
+              Execute Transition
+            </n-button>
+          </n-space>
+        </n-card>
+
+        <IssueTimeline :logs="store.issueLogs" style="margin-top:16px" />
+      </template>
+    </n-spin>
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { ref, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
+import { useIssuesStore } from '../stores/issues';
+import AppLayout from '../components/layout/AppLayout.vue';
+import IssueTimeline from '../components/issues/IssueTimeline.vue';
+
+const route = useRoute();
+const store = useIssuesStore();
+const targetState = ref<string | null>(null);
+
+const transitionStates = ['blocked', 'cancelled', 'ready_dev', 'ready_review', 'waiting_merge', 'completed'];
+const transitionOptions = transitionStates.map(s => ({ label: s, value: s }));
+
+async function doTransition() {
+  if (!targetState.value) return;
+  const id = parseInt(route.params.id as string);
+  const res = await store.transitionIssue(id, targetState.value);
+  if (res.success) {
+    targetState.value = null;
+  }
+}
+
+onMounted(() => {
+  const id = parseInt(route.params.id as string);
+  if (!isNaN(id)) store.loadIssue(id);
+});
+</script>

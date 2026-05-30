@@ -1,0 +1,65 @@
+import { PATHS } from './utils/paths';
+import { readYamlFile } from './utils/yaml';
+
+interface ProjectConfig {
+  project_id: string;
+  company: string;
+  project_name: string;
+  display_name: string;
+  github_repo: string;
+  repo_path: string;
+  default_branch: string;
+  max_dev_workers: number;
+  max_review_workers: number;
+  tech_profile: {
+    language: string;
+    java_version: string;
+    framework: string;
+    build_tool: string;
+  };
+}
+
+interface ProjectsYaml {
+  projects: ProjectConfig[];
+}
+
+export interface AppConfig {
+  port: number;
+  host: string;
+  mysql: {
+    host: string;
+    port: number;
+    database: string;
+    user: string;
+    password: string;
+  };
+  projects: ProjectConfig[];
+}
+
+function loadMysqlConfig() {
+  const host = process.env.AI_FACTORY_MYSQL_HOST;
+  const port = process.env.AI_FACTORY_MYSQL_PORT;
+  const database = process.env.AI_FACTORY_MYSQL_DATABASE;
+  const user = process.env.AI_FACTORY_MYSQL_USER;
+  const password = process.env.AI_FACTORY_MYSQL_PASSWORD;
+
+  if (!host || !port || !database || !user || !password) {
+    throw new Error('Missing required MySQL environment variables. Check your env vars.');
+  }
+
+  return { host, port: parseInt(port, 10), database, user, password };
+}
+
+function loadProjectsConfig(): ProjectConfig[] {
+  const yaml = readYamlFile<ProjectsYaml>(PATHS.projectsConfig);
+  return yaml.projects;
+}
+
+export function loadConfig(): AppConfig {
+  return {
+    port: 3001,
+    host: 'localhost',
+    mysql: loadMysqlConfig(),
+    projects: loadProjectsConfig(),
+  };
+}

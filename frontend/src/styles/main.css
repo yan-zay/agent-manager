@@ -1,0 +1,85 @@
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html, body, #app {
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: #f5f6fa;
+  color: #2c3e50;
+}
+
+.app-layout {
+  display: flex;
+  height: 100vh;
+}
+
+.side-nav {
+  width: 220px;
+  background: #1e293b;
+  color: #cbd5e1;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.side-nav-header {
+  padding: 20px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #f1f5f9;
+  border-bottom: 1px solid #334155;
+}
+
+.side-nav-menu {
+  flex: 1;
+  padding: 8px 0;
+}
+
+.main-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px;
+}
+
+.page-header {
+  margin-bottom: 20px;
+}
+
+.page-header h1 {
+  font-size: 22px;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.page-header p {
+  font-size: 13px;
+  color: #64748b;
+  margin-top: 4px;
+}
+
+.state-new { color: #94a3b8; }
+.state-ready_dev, .state-ready-review { color: #3b82f6; }
+.state-dev_ing, .state-review_ing { color: #8b5cf6; }
+.state-changes_requested { color: #f97316; }
+.state-waiting_merge { color: #22c55e; }
+.state-completed { color: #6b7280; }
+.state-blocked { color: #ef4444; }
+.state-cancelled { color: #9ca3af; }
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 60px 20px;
+  color: #94a3b8;
+  text-align: center;
+}
+
+.empty-state .icon {
+  font-size: 48px;
+  margin-bottom: 16px;
+}

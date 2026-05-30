@@ -1,0 +1,44 @@
+import { defineStore } from 'pinia';
+import { ref } from 'vue';
+import { useApi } from '../composables/useApi';
+
+export const useWorkersStore = defineStore('workers', () => {
+  const workers = ref<unknown[]>([]);
+  const isLoading = ref(false);
+  const error = ref<string | null>(null);
+  const api = useApi();
+
+  async function loadWorkers() {
+    isLoading.value = true;
+    error.value = null;
+    try {
+      const res = await api.getWorkers();
+      if (res.success) workers.value = (res.data as unknown[]) || [];
+      else error.value = res.error || 'Failed';
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err);
+    } finally {
+      isLoading.value = false;
+    }
+  }
+
+  async function startWorker(role: string, projectId = 'ZTSB') {
+    const res = await api.startWorker(role, projectId);
+    if (res.success) await loadWorkers();
+    return res;
+  }
+
+  async function stopWorker(workerId: string) {
+    const res = await api.stopWorker(workerId);
+    if (res.success) await loadWorkers();
+    return res;
+  }
+
+  async function restartWorker(workerId: string) {
+    const res = await api.restartWorker(workerId);
+    if (res.success) await loadWorkers();
+    return res;
+  }
+
+  return { workers, isLoading, error, loadWorkers, startWorker, stopWorker, restartWorker };
+});

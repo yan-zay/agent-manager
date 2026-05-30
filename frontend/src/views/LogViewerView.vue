@@ -1,0 +1,113 @@
+<template>
+  <AppLayout>
+    <div class="page-header">
+      <h1>Logs</h1>
+    </div>
+
+    <n-space style="margin-bottom:16px" :size="12" align="center">
+      <n-select v-model:value="selectedWorker" :options="workerOptions" placeholder="Select worker..." style="width:180px" size="small" />
+      <n-select v-model:value="levelFilter" :options="levelOptions" placeholder="All levels" style="width:120px" size="small" clearable />
+      <n-input v-model:value="keywordFilter" placeholder="Keyword..." style="width:160px" size="small" clearable />
+      <n-switch v-model:value="store.autoScroll">
+        <template #checked>Auto-scroll ON</template>
+        <template #unchecked>Auto-scroll OFF</template>
+      </n-switch>
+      <n-button size="small" @click="store.clearLines()">Clear</n-button>
+    </n-space>
+
+    <n-card size="small" content-style="padding:0">
+      <div ref="logContainer" class="log-container">
+        <div v-if="filteredLines.length === 0" class="empty-state" style="padding:40px">
+          <p style="font-size:13px">{{ selectedWorker ? '暂无日志内容' : '请先选择一个 Worker' }}</p>
+        </div>
+        <div v-else v-for="(line, i) in filteredLines" :key="i" class="log-line" :class="'log-' + line.level">
+          <span class="log-time">{{ formatTime(line.timestamp) }}</span>
+          <span class="log-level">[{{ line.level.toUpperCase() }}]</span>
+          <span class="log-worker">{{ line.worker }}</span>
+          <span class="log-msg">{{ line.raw }}</span>
+        </div>
+      </div>
+    </n-card>
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import dayjs from 'dayjs';
+import AppLayout from '../components/layout/AppLayout.vue';
+import { useLogsStore } from '../stores/logs';
+import { useSocket } from '../composables/useSocket';
+
+const store = useLogsStore();
+const { connect, disconnect, onEvent, subscribe } = useSocket();
+
+const selectedWorker = ref<string | null>(null);
+const levelFilter = ref<string | null>(null);
+const keywordFilter = ref('');
+const logContainer = ref<HTMLElement | null>(null);
+
+const workerOptions = [
+  { label: 'B-01', value: 'B-01' }, { label: 'C-01', value: 'C-01' }, { label: 'D-01', value: 'D-01' },
+];
+
+const levelOptions = [
+  { label: 'ERROR', value: 'error' }, { label: 'WARN', value: 'warn' }, { label: 'INFO', value: 'info' },
+];
+
+const filteredLines = computed(() => {
+  let lines = store.lines;
+  if (levelFilter.value) lines = lines.filter(l => l.level === levelFilter.value);
+  if (keywordFilter.value) {
+    const kw = keywordFilter.value.toLowerCase();
+    lines = lines.filter(l => l.raw.toLowerCase().includes(kw));
+  }
+  return lines;
+});
+
+watch(() => store.lines.length, async () => {
+  if (store.autoScroll) {
+    await nextTick();
+    if (logContainer.value) logContainer.value.scrollTop = logContainer.value.scrollHeight;
+  }
+});
+
+watch(selectedWorker, (newVal, oldVal) => {
+  if (oldVal) subscribe('logs:unsubscribe', { workerId: oldVal });
+  store.clearLines();
+  if (newVal) subscribe('logs:subscribe', { workerId: newVal });
+});
+
+function formatTime(t: string) { return dayjs(t).format('HH:mm:ss'); }
+
+onMounted(() => {
+  connect();
+  onEvent('log:line', (line: unknown) => store.addLine(line as any));
+  onEvent('log:error', (err: unknown) => console.error('Log stream error:', err));
+});
+
+onUnmounted(() => {
+  if (selectedWorker.value) subscribe('logs:unsubscribe', { workerId: selectedWorker.value });
+  disconnect();
+});
+</script>
+
+<style scoped>
+.log-container {
+  height: calc(100vh - 200px);
+  overflow-y: auto;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 12px;
+  padding: 8px;
+}
+.log-line { padding: 2px 4px; white-space: pre-wrap; word-break: break-all; }
+.log-line:hover { background: #1e293b; }
+.log-time { color: #64748b; margin-right: 8px; }
+.log-level { margin-right: 8px; font-weight: 600; }
+.log-error .log-level { color: #f87171; }
+.log-warn .log-level { color: #fbbf24; }
+.log-info .log-level { color: #60a5fa; }
+.log-worker { color: #a78bfa; margin-right: 8px; }
+.log-msg { color: #e2e8f0; }
+</style>
