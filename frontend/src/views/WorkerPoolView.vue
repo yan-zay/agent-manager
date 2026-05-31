@@ -2,7 +2,14 @@
   <div>
     <div class="page-header">
       <h1>Worker Pool</h1>
-      <n-space>
+      <n-space align="center">
+        <n-select
+          v-model:value="projectsStore.currentProjectId"
+          :options="projectsStore.projectOptions"
+          style="width: 200px"
+          size="small"
+          @update:value="projectsStore.setCurrentProjectId"
+        />
         <n-button type="primary" size="small" :loading="startingB" @click="startB">Start B Worker</n-button>
         <n-button type="primary" size="small" :loading="startingC" @click="startC">Start C Worker</n-button>
       </n-space>
@@ -97,11 +104,13 @@ import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { useMessage } from 'naive-ui';
 import { useWorkersStore, type WorkerSummary } from '../stores/workers';
+import { useProjectsStore } from '../stores/projects';
 import { useSocket } from '../composables/useSocket';
 
 dayjs.extend(relativeTime);
 
 const store = useWorkersStore();
+const projectsStore = useProjectsStore();
 const message = useMessage();
 const socket = useSocket();
 const roleFilter = ref('all');
@@ -172,11 +181,17 @@ function cardStyle(status: string) {
 }
 
 async function startB() {
+  if (!projectsStore.currentProjectId) {
+    message.error('Please select a project first');
+    return;
+  }
   startingB.value = true;
   try {
-    const res = await store.startWorker('B');
+    const res = await store.startWorker('B', projectsStore.currentProjectId);
     if (res.success) {
-      message.success(`B worker started (PID: ${(res.data as { pid?: number })?.pid})`);
+      const data = res.data as { pid?: number; warning?: string };
+      message.success(`B worker started (PID: ${data?.pid})`);
+      if (data?.warning) message.warning(data.warning);
     } else {
       message.error(res.error || 'Failed to start B worker');
     }
@@ -188,11 +203,17 @@ async function startB() {
 }
 
 async function startC() {
+  if (!projectsStore.currentProjectId) {
+    message.error('Please select a project first');
+    return;
+  }
   startingC.value = true;
   try {
-    const res = await store.startWorker('C');
+    const res = await store.startWorker('C', projectsStore.currentProjectId);
     if (res.success) {
-      message.success(`C worker started (PID: ${(res.data as { pid?: number })?.pid})`);
+      const data = res.data as { pid?: number; warning?: string };
+      message.success(`C worker started (PID: ${data?.pid})`);
+      if (data?.warning) message.warning(data.warning);
     } else {
       message.error(res.error || 'Failed to start C worker');
     }
@@ -240,6 +261,7 @@ function handleWorkerChanged() {
 }
 
 onMounted(() => {
+  projectsStore.loadProjects();
   store.loadWorkers();
   socket.connect();
   socket.onEvent('worker:changed', handleWorkerChanged);

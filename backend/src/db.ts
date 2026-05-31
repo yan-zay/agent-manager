@@ -2,6 +2,7 @@ import mysql, { Pool, PoolConnection } from 'mysql2/promise';
 import { AppConfig } from './config';
 
 let pool: Pool;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type DbParams = any[];
 
 export interface DbClient {

@@ -13,3 +13,13 @@ test('parseLogLine preserves raw content and worker name', () => {
   assert.equal(line.worker, 'C-02');
   assert.equal(line.raw, 'normal progress');
 });
+
+test('parseLogLine normalizes timestamps with timezone offsets', () => {
+  const line = parseLogLine('2026-05-31T10:00:00+08:00 worker ready', 'B-01');
+  assert.equal(line.timestamp, '2026-05-31T02:00:00.000Z');
+});
+
+test('parseLogLine parses local timestamps without appending a fake Z', () => {
+  const line = parseLogLine('2026-05-31T10:00:00 worker ready', 'B-01');
+  assert.match(line.timestamp, /^2026-05-31T\d{2}:00:00\.000Z$/);
+});

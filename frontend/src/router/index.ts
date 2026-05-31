@@ -30,14 +30,24 @@ const router = createRouter({
       component: () => import('../views/LogViewerView.vue'),
     },
     {
-      path: '/settings',
-      name: 'settings',
-      component: () => import('../views/SettingsView.vue'),
+      path: '/projects',
+      name: 'projects',
+      component: () => import('../views/ProjectsView.vue'),
+    },
+    {
+      path: '/requirements',
+      name: 'requirements',
+      component: () => import('../views/RequirementsView.vue'),
     },
     {
       path: '/requirements/new',
       name: 'new-requirement',
       component: () => import('../views/NewRequirementView.vue'),
+    },
+    {
+      path: '/settings',
+      name: 'settings',
+      component: () => import('../views/SettingsView.vue'),
     },
   ],
 });

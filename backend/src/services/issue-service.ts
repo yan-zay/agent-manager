@@ -1,4 +1,4 @@
-import { query, queryOne, execute, withTransaction } from '../db';
+import { query, queryOne, withTransaction } from '../db';
 import { writeLog } from './issue-log-service';
 
 // State machine: legal transitions
@@ -14,12 +14,20 @@ const ALLOWED_TRANSITIONS: Record<string, string[]> = {
 };
 
 const ANY_TO = ['blocked', 'cancelled'];
+const TERMINAL_STATES = ['completed', 'cancelled'];
+
+export function getAllowedTransitionTargets(from: string): string[] {
+  const targets = new Set<string>(ALLOWED_TRANSITIONS[from] || []);
+  if (!TERMINAL_STATES.includes(from)) {
+    for (const target of ANY_TO) {
+      if (target !== from) targets.add(target);
+    }
+  }
+  return Array.from(targets);
+}
 
 export function isValidTransition(from: string, to: string): boolean {
-  const allowed = ALLOWED_TRANSITIONS[from] || [];
-  if (allowed.includes(to)) return true;
-  if (ANY_TO.includes(to)) return true;
-  return false;
+  return getAllowedTransitionTargets(from).includes(to);
 }
 
 export interface IssueRow {
@@ -108,66 +116,14 @@ export interface TransitionResult {
   logId?: number;
 }
 
-export async function transitionIssue(
-  issueId: number,
-  toState: string
-): Promise<TransitionResult> {
-  const issue = await getIssueById(issueId);
-  if (!issue) {
-    return { success: false, error: `Issue #${issueId} not found` };
-  }
-
-  const fromState = issue.workflow_state;
-
-  if (!isValidTransition(fromState, toState)) {
-    return {
-      success: false,
-      error: `Invalid transition: ${fromState} -> ${toState} is not allowed`,
-    };
-  }
-
-  if (fromState === 'waiting_merge' && toState === 'completed') {
-    if (!issue.current_pr_number) {
-      return {
-        success: false,
-        error: 'Cannot complete: no PR associated with this issue',
-      };
-    }
-  }
-
-  const result = await execute(
-    `UPDATE issues
-     SET workflow_state = ?,
-         claimed_by = NULL,
-         claimed_by_role = NULL,
-         claim_token = NULL,
-         claim_expires_at = NULL,
-         updated_at = NOW(3)
-     WHERE id = ? AND workflow_state = ?`,
-    [toState, issueId, fromState]
-  );
-
-  if (result.affectedRows !== 1) {
-    return {
-      success: false,
-      error: `Transition failed: expected state '${fromState}' but issue was modified by another process`,
-    };
-  }
-
-  const updatedIssue = await getIssueById(issueId);
-  return { success: true, issue: updatedIssue! };
-}
-
-export function getTransitionError(fromState: string, toState: string): string | null {
-  if (!isValidTransition(fromState, toState)) {
-    return `Invalid transition: ${fromState} -> ${toState} is not allowed`;
-  }
-  return null;
+export interface TransitionOptions {
+  verifiedPrNumber?: number;
 }
 
 export async function transitionIssueWithAudit(
   issueId: number,
-  toState: string
+  toState: string,
+  options: TransitionOptions = {}
 ): Promise<TransitionResult> {
   return withTransaction(async (client) => {
     const issue = await client.queryOne<IssueRow>(
@@ -188,11 +144,20 @@ export async function transitionIssueWithAudit(
       };
     }
 
-    if (fromState === 'waiting_merge' && toState === 'completed' && !issue.current_pr_number) {
-      return {
-        success: false,
-        error: 'Cannot complete: no PR associated with this issue',
-      };
+    if (fromState === 'waiting_merge' && toState === 'completed') {
+      if (!issue.current_pr_number) {
+        return {
+          success: false,
+          error: 'Cannot complete: no PR associated with this issue',
+        };
+      }
+
+      if (options.verifiedPrNumber !== issue.current_pr_number) {
+        return {
+          success: false,
+          error: `Cannot complete: PR #${issue.current_pr_number} was not verified for this locked issue state`,
+        };
+      }
     }
 
     const result = await client.execute(

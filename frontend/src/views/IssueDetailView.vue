@@ -44,17 +44,31 @@ import { useRoute } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import { useIssuesStore } from '../stores/issues';
 import IssueTimeline from '../components/issues/IssueTimeline.vue';
+import { useApi } from '../composables/useApi';
 import { useSocket } from '../composables/useSocket';
 
 const route = useRoute();
 const store = useIssuesStore();
 const message = useMessage();
+const api = useApi();
 const socket = useSocket();
 const targetState = ref<string | null>(null);
 const transitioning = ref(false);
+const transitionOptions = ref<Array<{ label: string; value: string }>>([]);
 
-const transitionStates = ['blocked', 'cancelled', 'ready_dev', 'ready_review', 'waiting_merge', 'completed'];
-const transitionOptions = transitionStates.map(s => ({ label: s, value: s }));
+async function loadTransitionOptions() {
+  const id = currentIssueId();
+  if (isNaN(id)) return;
+
+  const res = await api.getIssueTransitions(id);
+  if (!res.success) {
+    transitionOptions.value = [];
+    return;
+  }
+
+  const data = res.data as { transitions?: string[] };
+  transitionOptions.value = (data.transitions || []).map(state => ({ label: state, value: state }));
+}
 
 async function doTransition() {
   if (!targetState.value) return;
@@ -65,6 +79,7 @@ async function doTransition() {
     if (res.success) {
       message.success(`Transition successful -> ${targetState.value}`);
       targetState.value = null;
+      await loadTransitionOptions();
     } else {
       message.error(res.error || 'Transition failed');
     }
@@ -81,7 +96,10 @@ function currentIssueId() {
 
 function refreshCurrentIssue() {
   const id = currentIssueId();
-  if (!isNaN(id)) store.loadIssue(id);
+  if (!isNaN(id)) {
+    store.loadIssue(id);
+    void loadTransitionOptions();
+  }
 }
 
 function handleIssueChanged(...args: unknown[]) {

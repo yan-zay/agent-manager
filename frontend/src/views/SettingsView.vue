@@ -14,8 +14,9 @@
           <n-descriptions :column="1" size="small" bordered>
             <n-descriptions-item label="Manager Root">{{ status?.managerRoot || '-' }}</n-descriptions-item>
             <n-descriptions-item label="AI-Factory Root">{{ status?.aiFactoryRoot || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="Backend">http://localhost:3001</n-descriptions-item>
-            <n-descriptions-item label="Frontend">http://localhost:5173</n-descriptions-item>
+            <n-descriptions-item label="Backend">{{ status?.backendUrl || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="Frontend">{{ frontendUrl }}</n-descriptions-item>
+            <n-descriptions-item label="Default Project">{{ status?.defaultProjectId || '-' }}</n-descriptions-item>
           </n-descriptions>
         </n-card>
 
@@ -55,6 +56,8 @@ interface ProjectStatus {
 interface SettingsStatus {
   managerRoot: string;
   aiFactoryRoot: string;
+  backendUrl: string;
+  defaultProjectId: string;
   ok: boolean;
   checks: CheckResult[];
   projects: ProjectStatus[];
@@ -64,6 +67,8 @@ const api = useApi();
 const loading = ref(false);
 const error = ref<string | null>(null);
 const status = ref<SettingsStatus | null>(null);
+
+const frontendUrl = window.location.origin;
 
 const checkColumns: DataTableColumns<CheckResult> = [
   { title: 'Check', key: 'label', width: 220 },

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
+import { getDefaultProjectId } from '../config';
 import { tailLogFile, parseLogLine, resolveLogPath } from '../services/log-stream-service';
 import { getAllWorkers } from '../services/worker-service';
 import { checkDispatcherRunning } from '../services/heartbeat-service';
@@ -18,7 +19,7 @@ interface EmitTarget {
 }
 
 const logSubscriptions: LogSubscription[] = [];
-const dashboardProjects = new Set<string>();
+const dashboardSubscriptions = new Map<string, Set<string>>();
 let ioServer: Server | null = null;
 
 async function loadDashboardSnapshot(projectId: string) {
@@ -75,14 +76,38 @@ export async function publishIssueChanged(issue: IssueRow, logId?: number): Prom
 export async function publishWorkersChanged(projectId?: string): Promise<void> {
   if (!ioServer) return;
 
+  const workers = await getAllWorkers();
   ioServer.emit('worker:changed', {
     projectId,
-    workers: getAllWorkers(),
+    workers,
     dispatcherRunning: checkDispatcherRunning(),
   });
 
-  const projects = projectId ? [projectId] : Array.from(dashboardProjects);
-  await Promise.all(projects.map(p => publishDashboard(p)));
+  const projects = new Set(dashboardSubscriptions.keys());
+  if (projectId) projects.add(projectId);
+  await Promise.all(Array.from(projects).map(p => publishDashboard(p)));
+}
+
+function addDashboardSubscription(projectId: string, socketId: string): void {
+  const subscribers = dashboardSubscriptions.get(projectId) || new Set<string>();
+  subscribers.add(socketId);
+  dashboardSubscriptions.set(projectId, subscribers);
+}
+
+function removeDashboardSubscription(projectId: string, socketId: string): void {
+  const subscribers = dashboardSubscriptions.get(projectId);
+  if (!subscribers) return;
+
+  subscribers.delete(socketId);
+  if (subscribers.size === 0) {
+    dashboardSubscriptions.delete(projectId);
+  }
+}
+
+function removeAllDashboardSubscriptions(socketId: string): void {
+  for (const projectId of Array.from(dashboardSubscriptions.keys())) {
+    removeDashboardSubscription(projectId, socketId);
+  }
 }
 
 export function setupWebSocket(httpServer: HttpServer): Server {
@@ -97,8 +122,8 @@ export function setupWebSocket(httpServer: HttpServer): Server {
 
     socket.on('dashboard:subscribe', async (data: { projectId: string }) => {
       try {
-        const projectId = data?.projectId || 'ZTSB';
-        dashboardProjects.add(projectId);
+        const projectId = data?.projectId || getDefaultProjectId();
+        addDashboardSubscription(projectId, socket.id);
         socket.join(`dashboard:${projectId}`);
         await emitDashboardSnapshot(socket, projectId);
       } catch (err) {
@@ -108,10 +133,13 @@ export function setupWebSocket(httpServer: HttpServer): Server {
     });
 
     socket.on('dashboard:unsubscribe', (data: { projectId: string }) => {
-      if (data?.projectId) socket.leave(`dashboard:${data.projectId}`);
+      if (data?.projectId) {
+        socket.leave(`dashboard:${data.projectId}`);
+        removeDashboardSubscription(data.projectId, socket.id);
+      }
     });
 
-    socket.on('logs:subscribe', (data: { workerId: string }) => {
+    socket.on('logs:subscribe', async (data: { workerId: string }) => {
       const workerId = data.workerId;
 
       // Prevent duplicate subscriptions
@@ -132,10 +160,16 @@ export function setupWebSocket(httpServer: HttpServer): Server {
       }
 
       // Send recent lines (last 100)
-      const content = fs.readFileSync(logPath, 'utf-8');
-      const lines = content.split('\n').filter((l: string) => l.trim()).slice(-100);
-      for (const line of lines) {
-        socket.emit('log:line', parseLogLine(line, workerId));
+      try {
+        const content = await fs.promises.readFile(logPath, 'utf-8');
+        const lines = content.split('\n').filter((l: string) => l.trim()).slice(-100);
+        for (const line of lines) {
+          socket.emit('log:line', parseLogLine(line, workerId));
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        socket.emit('log:error', { message: `Failed to read log file: ${message}` });
+        return;
       }
 
       // Start tailing
@@ -165,6 +199,7 @@ export function setupWebSocket(httpServer: HttpServer): Server {
 
     socket.on('disconnect', () => {
       console.log(`[ws] Client disconnected: ${socket.id}`);
+      removeAllDashboardSubscriptions(socket.id);
       const toRemove = logSubscriptions.filter(s => s.socketId === socket.id);
       for (const sub of toRemove) {
         sub.stop();

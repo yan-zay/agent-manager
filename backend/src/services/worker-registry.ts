@@ -16,44 +16,45 @@ export interface Registry {
   [workerId: string]: RegistryEntry;
 }
 
-function readRegistry(): Registry {
+async function readRegistry(): Promise<Registry> {
   try {
     if (!fs.existsSync(PATHS.managerWorkersFile)) {
       return {};
     }
-    const raw = fs.readFileSync(PATHS.managerWorkersFile, 'utf-8');
+    const raw = await fs.promises.readFile(PATHS.managerWorkersFile, 'utf-8');
     return JSON.parse(raw);
   } catch {
     return {};
   }
 }
 
-function writeRegistry(registry: Registry): void {
+async function writeRegistry(registry: Registry): Promise<void> {
   const dir = path.dirname(PATHS.managerWorkersFile);
   if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+    await fs.promises.mkdir(dir, { recursive: true });
   }
-  fs.writeFileSync(PATHS.managerWorkersFile, JSON.stringify(registry, null, 2), 'utf-8');
+  await fs.promises.writeFile(PATHS.managerWorkersFile, JSON.stringify(registry, null, 2), 'utf-8');
 }
 
-export function addWorker(workerId: string, entry: RegistryEntry): void {
-  const registry = readRegistry();
+export async function addWorker(workerId: string, entry: RegistryEntry): Promise<void> {
+  const registry = await readRegistry();
   registry[workerId] = entry;
-  writeRegistry(registry);
+  await writeRegistry(registry);
 }
 
-export function removeWorker(workerId: string): boolean {
-  const registry = readRegistry();
+export async function removeWorker(workerId: string): Promise<boolean> {
+  const registry = await readRegistry();
   if (registry[workerId]) {
     delete registry[workerId];
-    writeRegistry(registry);
+    await writeRegistry(registry);
     return true;
   }
   return false;
 }
 
-export function getManagedWorkers(): Registry {
-  const registry = readRegistry();
+/** Remove dead workers from the registry and write back. */
+export async function cleanupDeadWorkers(): Promise<void> {
+  const registry = await readRegistry();
   let changed = false;
   for (const [id, entry] of Object.entries(registry)) {
     if (!isProcessAlive(entry.pid)) {
@@ -62,13 +63,17 @@ export function getManagedWorkers(): Registry {
     }
   }
   if (changed) {
-    writeRegistry(registry);
+    await writeRegistry(registry);
   }
-  return registry;
 }
 
-export function getNextWorkerIndex(role: 'B' | 'C'): string {
-  const registry = readRegistry();
+/** Read the managed workers registry without side effects. */
+export async function getManagedWorkers(): Promise<Registry> {
+  return readRegistry();
+}
+
+export async function getNextWorkerIndex(role: 'B' | 'C'): Promise<string> {
+  const registry = await readRegistry();
   const existing = Object.entries(registry)
     .filter(([, e]) => e.role === role)
     .map(([id]) => parseInt(id.split('-')[1], 10))

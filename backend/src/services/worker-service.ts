@@ -1,9 +1,11 @@
 import { ChildProcess } from 'child_process';
+import fs from 'fs';
+import { getDefaultProjectId } from '../config';
 import { PATHS } from '../utils/paths';
 import { spawnPowershell, isProcessAlive, killProcess } from '../utils/powershell';
 import {
   addWorker, removeWorker, getManagedWorkers,
-  getNextWorkerIndex, RegistryEntry,
+  getNextWorkerIndex, cleanupDeadWorkers,
 } from './worker-registry';
 import { scanWorkerHeartbeats, scanLogWorkers, checkDispatcherRunning } from './heartbeat-service';
 
@@ -19,10 +21,16 @@ export interface WorkerSummary {
   currentIssueId: number | null;
 }
 
-export function getAllWorkers(): WorkerSummary[] {
-  const managed = getManagedWorkers();
-  const heartbeats = scanWorkerHeartbeats();
-  const logWorkers = scanLogWorkers();
+export async function getAllWorkers(): Promise<WorkerSummary[]> {
+  // Cleanup dead managed workers first
+  await cleanupDeadWorkers();
+
+  const [managed, heartbeats, logWorkers] = await Promise.all([
+    getManagedWorkers(),
+    scanWorkerHeartbeats(),
+    scanLogWorkers(),
+  ]);
+
   const summary: WorkerSummary[] = [];
   const seen = new Set<string>();
 
@@ -90,43 +98,122 @@ export interface StartWorkerResult {
   success: boolean;
   workerId?: string;
   pid?: number;
+  warning?: string;
   error?: string;
 }
 
-export function startWorker(role: 'B' | 'C', projectId: string): StartWorkerResult {
-  const index = getNextWorkerIndex(role);
-  const workerId = `${role}-${index}`;
-  const scriptPath = role === 'B' ? PATHS.bRunnerScript : PATHS.cRunnerScript;
+let startQueue = Promise.resolve();
 
+async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
+  const previous = startQueue;
+  let release!: () => void;
+  startQueue = new Promise<void>(resolve => {
+    release = resolve;
+  });
+
+  await previous;
   try {
-    const child: ChildProcess = spawnPowershell({
-      scriptPath,
-      args: [
-        '-ProjectId', projectId,
-        '-Workspace', 'D:/WorkSpace/AI-Factory',
-        '-WorkerIndex', index,
-        '-Loop',
-      ],
-    });
-
-    if (!child.pid) {
-      return { success: false, error: 'Failed to get PID from spawned process' };
-    }
-
-    addWorker(workerId, {
-      role,
-      index,
-      pid: child.pid,
-      startedAt: new Date().toISOString(),
-      projectId,
-      managedBy: 'ai_factory-manager',
-    });
-
-    return { success: true, workerId, pid: child.pid };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { success: false, error: message };
+    return await fn();
+  } finally {
+    release();
   }
+}
+
+async function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function getNextAvailableWorkerIndex(role: 'B' | 'C'): Promise<string> {
+  const [registryIndex, managed, heartbeats, logWorkers] = await Promise.all([
+    getNextWorkerIndex(role),
+    getManagedWorkers(),
+    scanWorkerHeartbeats(),
+    scanLogWorkers(),
+  ]);
+
+  const indexes = new Set<number>();
+  const collect = (workerId: string, workerRole?: string) => {
+    if (workerRole && workerRole !== role) return;
+    const parts = workerId.split('-');
+    if (parts[0] !== role) return;
+    const parsed = parseInt(parts[1], 10);
+    if (!isNaN(parsed)) indexes.add(parsed);
+  };
+
+  for (const [id, entry] of Object.entries(managed)) collect(id, entry.role);
+  for (const worker of heartbeats) collect(worker.workerId, worker.role);
+  for (const worker of logWorkers) collect(worker.workerId, worker.role);
+
+  const registryParsed = parseInt(registryIndex, 10);
+  if (!isNaN(registryParsed)) indexes.add(registryParsed - 1);
+
+  const maxIndex = indexes.size > 0 ? Math.max(...indexes) : 0;
+  return String(maxIndex + 1).padStart(2, '0');
+}
+
+async function waitForWorkerHeartbeat(workerId: string, timeoutMs = 5000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const heartbeats = await scanWorkerHeartbeats();
+    if (heartbeats.some(worker => worker.workerId === workerId)) {
+      return true;
+    }
+    await delay(500);
+  }
+  return false;
+}
+
+export async function startWorker(role: 'B' | 'C', projectId: string): Promise<StartWorkerResult> {
+  return withStartLock(async () => {
+    const index = await getNextAvailableWorkerIndex(role);
+    const workerId = `${role}-${index}`;
+    const scriptPath = role === 'B' ? PATHS.bRunnerScript : PATHS.cRunnerScript;
+
+    try {
+      if (!fs.existsSync(scriptPath)) {
+        return { success: false, error: `Worker runner script not found: ${scriptPath}` };
+      }
+
+      const child: ChildProcess = spawnPowershell({
+        scriptPath,
+        args: [
+          '-ProjectId', projectId,
+          '-Workspace', PATHS.aiFactoryRoot,
+          '-WorkerIndex', index,
+          '-Loop',
+        ],
+      });
+
+      if (!child.pid) {
+        return { success: false, error: 'Failed to get PID from spawned process' };
+      }
+
+      await delay(1000);
+      if (!isProcessAlive(child.pid)) {
+        return { success: false, error: `Worker ${workerId} process exited during startup` };
+      }
+
+      await addWorker(workerId, {
+        role,
+        index,
+        pid: child.pid,
+        startedAt: new Date().toISOString(),
+        projectId,
+        managedBy: 'ai_factory-manager',
+      });
+
+      const heartbeatSeen = await waitForWorkerHeartbeat(workerId);
+      return {
+        success: true,
+        workerId,
+        pid: child.pid,
+        warning: heartbeatSeen ? undefined : 'Worker process is running, but heartbeat was not observed yet',
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message };
+    }
+  });
 }
 
 export interface StopWorkerResult {
@@ -134,8 +221,8 @@ export interface StopWorkerResult {
   error?: string;
 }
 
-export function stopWorker(workerId: string): StopWorkerResult {
-  const managed = getManagedWorkers();
+export async function stopWorker(workerId: string): Promise<StopWorkerResult> {
+  const managed = await getManagedWorkers();
   const entry = managed[workerId];
 
   if (!entry) {
@@ -143,7 +230,7 @@ export function stopWorker(workerId: string): StopWorkerResult {
   }
 
   if (!isProcessAlive(entry.pid)) {
-    removeWorker(workerId);
+    await removeWorker(workerId);
     return { success: true };
   }
 
@@ -152,20 +239,24 @@ export function stopWorker(workerId: string): StopWorkerResult {
     return { success: false, error: killResult.error || `Failed to stop worker ${workerId}` };
   }
 
-  removeWorker(workerId);
+  await removeWorker(workerId);
   return { success: true };
 }
 
-export function restartWorker(workerId: string): StartWorkerResult {
-  const managed = getManagedWorkers();
+export async function restartWorker(workerId: string): Promise<StartWorkerResult> {
+  const managed = await getManagedWorkers();
   const entry = managed[workerId];
 
   if (!entry) {
     return { success: false, error: `Worker ${workerId} is not managed by this Manager.` };
   }
 
-  stopWorker(workerId);
-  return startWorker(entry.role, entry.projectId || 'ZTSB');
+  const stopResult = await stopWorker(workerId);
+  if (!stopResult.success) {
+    return { success: false, error: `Failed to stop worker before restart: ${stopResult.error}` };
+  }
+
+  return startWorker(entry.role, entry.projectId || getDefaultProjectId());
 }
 
 export { checkDispatcherRunning };

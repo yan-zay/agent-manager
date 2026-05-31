@@ -22,9 +22,10 @@ async function request<T>(url: string, options?: RequestInit): Promise<ApiRespon
 
 export function useApi() {
   return {
-    getDashboardSummary: (projectId: string) => request(`/dashboard/summary?project_id=${projectId}`),
-    getRecentEvents: (projectId: string, limit = 20) => request(`/dashboard/recent-events?project_id=${projectId}&limit=${limit}`),
-    getWorkerSummary: (projectId: string) => request(`/dashboard/worker-summary?project_id=${projectId}`),
+    getDashboardSummary: (projectId: string) => request(`/dashboard/summary?${new URLSearchParams({ project_id: projectId }).toString()}`),
+    getRecentEvents: (projectId: string, limit = 20) =>
+      request(`/dashboard/recent-events?${new URLSearchParams({ project_id: projectId, limit: String(limit) }).toString()}`),
+    getWorkerSummary: (projectId: string) => request(`/dashboard/worker-summary?${new URLSearchParams({ project_id: projectId }).toString()}`),
 
     getIssues: (params: Record<string, string | number>) => {
       const qs = new URLSearchParams();
@@ -33,6 +34,7 @@ export function useApi() {
     },
     getIssue: (id: number) => request(`/issues/${id}`),
     getIssueLogs: (id: number) => request(`/issues/${id}/logs`),
+    getIssueTransitions: (id: number) => request(`/issues/${id}/transitions`),
     transitionIssue: (id: number, toState: string) =>
       request(`/issues/${id}/transition`, { method: 'POST', body: JSON.stringify({ to_state: toState }) }),
 
@@ -49,6 +51,7 @@ export function useApi() {
     getProject: (id: string) => request(`/projects/${id}`),
 
     getRequirements: () => request('/requirements'),
+    getRequirement: (name: string) => request(`/requirements/${encodeURIComponent(name)}`),
     createRequirement: (title: string, content: string) =>
       request('/requirements', { method: 'POST', body: JSON.stringify({ title, content }) }),
 

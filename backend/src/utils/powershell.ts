@@ -1,4 +1,5 @@
 import { spawn, spawnSync, ChildProcess } from 'child_process';
+import { PATHS } from './paths';
 
 export interface SpawnOptions {
   scriptPath: string;
@@ -10,7 +11,6 @@ export function spawnPowershell(options: SpawnOptions): ChildProcess {
   const child = spawn(
     'powershell.exe',
     [
-      '-NoExit',
       '-ExecutionPolicy', 'Bypass',
       '-File', options.scriptPath,
       ...options.args,
@@ -18,7 +18,7 @@ export function spawnPowershell(options: SpawnOptions): ChildProcess {
     {
       detached: true,
       windowsHide: false,
-      cwd: options.cwd || 'D:/WorkSpace/AI-Factory',
+      cwd: options.cwd || PATHS.aiFactoryRoot,
       stdio: 'ignore',
     }
   );

@@ -31,11 +31,3 @@ export function getProject(projectId: string) {
   const projects = getProjects();
   return projects.find(p => p.project_id === projectId) || null;
 }
-
-export function getAllowedTransitions(projectId: string) {
-  const yaml = readYamlFile<ProjectYaml>(PATHS.projectsConfig);
-  const project = yaml.projects.find(p => p.project_id === projectId);
-  if (!project) return [];
-
-  return project.workflow.allowed_transitions;
-}

@@ -3,7 +3,7 @@
     <n-select v-model:value="filters.state" :options="stateOptions" placeholder="All States" clearable style="width:160px" size="small" />
     <n-select v-model:value="filters.priority" :options="priorityOptions" placeholder="All Priorities" clearable style="width:140px" size="small" />
     <n-input v-model:value="filters.search" placeholder="Search title..." clearable style="width:200px" size="small" />
-    <n-button size="small" type="primary" @click="$emit('search', filters)">Search</n-button>
+    <n-button size="small" type="primary" @click="emitSearch">Search</n-button>
     <n-button size="small" @click="reset">Reset</n-button>
   </n-space>
 </template>
@@ -27,6 +27,14 @@ const priorityOptions = [
   { label: 'P0', value: 'P0' }, { label: 'P1', value: 'P1' },
   { label: 'P2', value: 'P2' }, { label: 'P3', value: 'P3' },
 ];
+
+function emitSearch() {
+  const result: Record<string, string> = {};
+  if (filters.state) result.state = filters.state;
+  if (filters.priority) result.priority = filters.priority;
+  if (filters.search) result.search = filters.search;
+  emit('search', result);
+}
 
 function reset() {
   filters.state = ''; filters.priority = ''; filters.search = '';

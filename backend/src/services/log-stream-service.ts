@@ -35,6 +35,9 @@ export function listLogFiles(): LogFile[] {
     .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
 }
 
+// Try to extract an ISO timestamp from the beginning of a log line
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?/;
+
 export function parseLogLine(line: string, workerName: string): LogLine {
   let level: LogLine['level'] = 'info';
 
@@ -45,7 +48,14 @@ export function parseLogLine(line: string, workerName: string): LogLine {
     level = 'warn';
   }
 
-  const timestamp = new Date().toISOString();
+  let timestamp: string;
+  const match = line.match(ISO_TIMESTAMP_RE);
+  if (match) {
+    const parsed = new Date(match[0]);
+    timestamp = Number.isNaN(parsed.getTime()) ? match[0] : parsed.toISOString();
+  } else {
+    timestamp = new Date().toISOString();
+  }
 
   return {
     timestamp,
@@ -97,7 +107,9 @@ export function tailLogFile(
         });
 
         stream.on('error', onError);
-        position = stat.size;
+        stream.on('end', () => {
+          position = stat.size;
+        });
       }
     } catch (err) {
       onError(err instanceof Error ? err : new Error(String(err)));

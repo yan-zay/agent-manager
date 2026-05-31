@@ -82,17 +82,3 @@ export async function getIssueLogs(issueId: number): Promise<IssueLogRow[]> {
     [issueId]
   );
 }
-
-export async function getRecentLogsByType(
-  projectId: string,
-  eventType: string,
-  limit: number = 50
-): Promise<IssueLogRow[]> {
-  return query<IssueLogRow>(
-    `SELECT * FROM issues_log
-     WHERE project_id = ? AND event_type = ?
-     ORDER BY created_at DESC
-     LIMIT ?`,
-    [projectId, eventType, limit]
-  );
-}

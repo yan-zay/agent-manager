@@ -3,10 +3,14 @@ import { io, Socket } from 'socket.io-client';
 
 const socket = ref<Socket | null>(null);
 const connected = ref(false);
+const owners = new Set<symbol>();
 
 export function useSocket() {
+  const owner = Symbol('socket-owner');
+
   function connect() {
-    if (socket.value?.connected) return;
+    owners.add(owner);
+    if (socket.value) return;
 
     socket.value = io('/', {
       transports: ['websocket', 'polling'],
@@ -20,6 +24,9 @@ export function useSocket() {
   }
 
   function disconnect() {
+    owners.delete(owner);
+    if (owners.size > 0) return;
+
     socket.value?.disconnect();
     socket.value = null;
     connected.value = false;

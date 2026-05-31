@@ -3,10 +3,10 @@
     <h1>Dashboard</h1>
     <n-space align="center">
       <n-select
-        v-model:value="store.state.projectId"
-        :options="projectOptions"
+        v-model:value="projectsStore.currentProjectId"
+        :options="projectsStore.projectOptions"
         style="width: 200px"
-        @update:value="store.setProject"
+        @update:value="onProjectChange"
       />
       <n-tag :type="store.state.dispatcherRunning ? 'success' : 'error'" size="small">
         D: {{ store.state.dispatcherRunning ? 'Online' : 'Offline' }}
@@ -41,39 +41,26 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
+import { onMounted, onUnmounted } from 'vue';
 import StatusDistribution from '../components/dashboard/StatusDistribution.vue';
 import WorkerSummaryCard from '../components/dashboard/WorkerSummaryCard.vue';
 import RecentEvents from '../components/dashboard/RecentEvents.vue';
 import { useDashboardStore } from '../stores/dashboard';
-import { useApi } from '../composables/useApi';
+import { useProjectsStore } from '../stores/projects';
 
 const store = useDashboardStore();
-const api = useApi();
+const projectsStore = useProjectsStore();
 
-const projectOptions = ref([
-  { label: 'ZTSB - Zay Test Spring Boot', value: 'ZTSB' },
-]);
-
-async function loadProjectOptions() {
-  const res = await api.getProjects();
-  if (!res.success || !Array.isArray(res.data)) return;
-
-  const projects = res.data as Array<{ project_id: string; display_name?: string; github_repo?: string }>;
-  if (projects.length === 0) return;
-
-  projectOptions.value = projects.map(project => ({
-    label: project.display_name || project.github_repo || project.project_id,
-    value: project.project_id,
-  }));
-
-  if (!projects.some(project => project.project_id === store.state.projectId)) {
-    store.state.projectId = projects[0].project_id;
-  }
+function onProjectChange(projectId: string) {
+  projectsStore.setCurrentProjectId(projectId);
+  store.setProject(projectId);
 }
 
 onMounted(async () => {
-  await loadProjectOptions();
+  await projectsStore.loadProjects();
+  if (projectsStore.currentProjectId) {
+    store.setProject(projectsStore.currentProjectId);
+  }
   await store.loadAll();
   store.subscribeRealtime();
 });

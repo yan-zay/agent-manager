@@ -6,7 +6,7 @@ export interface WorkerHeartbeat {
   workerId: string;
   role: string;
   index: string;
-  status: 'starting' | 'idle' | 'working' | 'halted' | 'stopped';
+  status: 'starting' | 'idle' | 'working' | 'halted' | 'stopped' | 'unknown';
   lastHeartbeat: string;
   currentIssueId: number | null;
 }
@@ -16,7 +16,7 @@ export interface WorkerHeartbeat {
  * Supports both .json and .claude.json formats.
  * Also discovers workers from .ps1 heartbeat scripts.
  */
-export function scanWorkerHeartbeats(): WorkerHeartbeat[] {
+export async function scanWorkerHeartbeats(): Promise<WorkerHeartbeat[]> {
   const workers: WorkerHeartbeat[] = [];
   const seen = new Set<string>();
 
@@ -24,13 +24,13 @@ export function scanWorkerHeartbeats(): WorkerHeartbeat[] {
     return workers;
   }
 
-  const files = fs.readdirSync(PATHS.workerStatusDir);
+  const files = await fs.promises.readdir(PATHS.workerStatusDir);
 
   // 1. Read .json and .claude.json status files
   for (const file of files) {
     if (!file.endsWith('.json') && !file.endsWith('.claude.json')) continue;
     try {
-      const raw = fs.readFileSync(path.join(PATHS.workerStatusDir, file), 'utf-8');
+      const raw = await fs.promises.readFile(path.join(PATHS.workerStatusDir, file), 'utf-8');
       const data = JSON.parse(raw);
       // Extract worker ID: "B-54.claude.json" → "B-54", "B-54.json" → "B-54"
       const workerId = file.replace(/\.claude\.json$/, '').replace(/\.json$/, '');
@@ -63,7 +63,7 @@ export function scanWorkerHeartbeats(): WorkerHeartbeat[] {
     const index = parts[1] || '??';
 
     // Check if the .ps1 file was recently modified (within 2 minutes)
-    const stat = fs.statSync(path.join(PATHS.workerStatusDir, file));
+    const stat = await fs.promises.stat(path.join(PATHS.workerStatusDir, file));
     const age = Date.now() - stat.mtimeMs;
     const isRecent = age < 2 * 60 * 1000;
 
@@ -84,14 +84,14 @@ export function scanWorkerHeartbeats(): WorkerHeartbeat[] {
  * Scan logs directory for worker log files to discover historical workers.
  * Log file format: {role}-{index}-{date}.log (e.g., D-50-20260530.log)
  */
-export function scanLogWorkers(): WorkerHeartbeat[] {
+export async function scanLogWorkers(): Promise<WorkerHeartbeat[]> {
   const workers: WorkerHeartbeat[] = [];
 
   if (!fs.existsSync(PATHS.logsDir)) {
     return workers;
   }
 
-  const files = fs.readdirSync(PATHS.logsDir);
+  const files = await fs.promises.readdir(PATHS.logsDir);
   const logPattern = /^([A-Z])-(\d+)-\d{8}\.log$/;
 
   const seen = new Set<string>();
@@ -107,7 +107,7 @@ export function scanLogWorkers(): WorkerHeartbeat[] {
     if (seen.has(workerId)) continue;
     seen.add(workerId);
 
-    const stat = fs.statSync(path.join(PATHS.logsDir, file));
+    const stat = await fs.promises.stat(path.join(PATHS.logsDir, file));
     const age = Date.now() - stat.mtimeMs;
     const isRecent = age < 5 * 60 * 1000; // 5 minutes
 

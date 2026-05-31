@@ -17,7 +17,7 @@ interface DashboardState {
 
 export const useDashboardStore = defineStore('dashboard', () => {
   const state = ref<DashboardState>({
-    projectId: 'ZTSB',
+    projectId: '',
     states: [],
     dispatcherRunning: false,
     recentEvents: [],
@@ -31,6 +31,7 @@ export const useDashboardStore = defineStore('dashboard', () => {
   let subscribedProject: string | null = null;
 
   async function loadSummary() {
+    if (!state.value.projectId) return;
     state.value.isLoading = true;
     state.value.error = null;
     try {
@@ -50,6 +51,7 @@ export const useDashboardStore = defineStore('dashboard', () => {
   }
 
   async function loadEvents() {
+    if (!state.value.projectId) return;
     try {
       const res = await api.getRecentEvents(state.value.projectId);
       if (res.success) state.value.recentEvents = (res.data as IssueLogRow[]) || [];
@@ -59,6 +61,7 @@ export const useDashboardStore = defineStore('dashboard', () => {
   }
 
   async function loadWorkers() {
+    if (!state.value.projectId) return;
     try {
       const res = await api.getWorkerSummary(state.value.projectId);
       if (res.success) {
@@ -76,12 +79,13 @@ export const useDashboardStore = defineStore('dashboard', () => {
   }
 
   function setProject(projectId: string) {
+    if (!projectId || projectId === state.value.projectId) return;
     const previousProject = state.value.projectId;
     state.value.projectId = projectId;
-    loadAll();
+    void loadAll();
 
     if (subscribedProject) {
-      socket.subscribe('dashboard:unsubscribe', { projectId: previousProject });
+      if (previousProject) socket.subscribe('dashboard:unsubscribe', { projectId: previousProject });
       socket.subscribe('dashboard:subscribe', { projectId });
       subscribedProject = projectId;
     }
@@ -110,6 +114,7 @@ export const useDashboardStore = defineStore('dashboard', () => {
   };
 
   function subscribeRealtime() {
+    if (!state.value.projectId) return;
     socket.connect();
     socket.onEvent('dashboard:update', handleDashboardUpdate);
     socket.onEvent('dashboard:events', handleDashboardEvents);

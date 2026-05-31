@@ -9,8 +9,8 @@
         :time="formatTime(event.created_at)"
       >
         <span style="font-size:12px; color:#64748b">
-          {{ event.from_state }} -> {{ event.to_state }}
-          <template v-if="event.message">{{ event.message }}</template>
+          <template v-if="event.from_state || event.to_state">{{ event.from_state || '?' }} -> {{ event.to_state || '?' }}</template>
+          <template v-if="event.message"> {{ event.message }}</template>
         </span>
       </n-timeline-item>
     </n-timeline>
@@ -22,18 +22,9 @@
 
 <script setup lang="ts">
 import dayjs from 'dayjs';
+import type { IssueLogRow } from '../../stores/issues';
 
-interface FactoryEvent {
-  id: number;
-  event_type: string;
-  github_issue_number: number;
-  from_state: string | null;
-  to_state: string | null;
-  message?: string | null;
-  created_at: string;
-}
-
-defineProps<{ events: FactoryEvent[] }>();
+defineProps<{ events: IssueLogRow[] }>();
 
 function formatTime(t: string) {
   return dayjs(t).format('MM-DD HH:mm:ss');

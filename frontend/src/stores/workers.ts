@@ -34,7 +34,7 @@ export const useWorkersStore = defineStore('workers', () => {
     }
   }
 
-  async function startWorker(role: string, projectId = 'ZTSB') {
+  async function startWorker(role: string, projectId: string) {
     const res = await api.startWorker(role, projectId);
     if (res.success) await loadWorkers();
     return res;

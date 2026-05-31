@@ -1,6 +1,6 @@
 import path from 'path';
 
-const AI_FACTORY_ROOT = 'D:/WorkSpace/AI-Factory';
+const AI_FACTORY_ROOT = process.env.AI_FACTORY_ROOT || 'D:/WorkSpace/AI-Factory';
 
 export const PATHS = {
   aiFactoryRoot: AI_FACTORY_ROOT,

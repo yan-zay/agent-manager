@@ -1,10 +1,12 @@
 import { Router, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
+import { getDefaultProjectId } from '../config';
 import { queryOne } from '../db';
 import { getProjects } from '../services/config-service';
 import { PATHS } from '../utils/paths';
 import { success, error } from '../utils/result';
+import { getErrorMessage, getErrorStatus } from '../utils/http';
 
 export const settingsRouter = Router();
 
@@ -54,6 +56,10 @@ settingsRouter.get('/status', async (_req, res: Response) => {
     const managerRoot = path.basename(cwd).toLowerCase() === 'backend'
       ? path.resolve(cwd, '..')
       : cwd;
+    const host = process.env.AI_FACTORY_MANAGER_HOST || 'localhost';
+    const port = Number(process.env.AI_FACTORY_MANAGER_PORT || 3001);
+    const backendUrl = `http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`;
+    const defaultProjectId = getDefaultProjectId();
     const checks: CheckResult[] = [
       envCheck('AI_FACTORY_MYSQL_HOST'),
       envCheck('AI_FACTORY_MYSQL_PORT'),
@@ -111,12 +117,15 @@ settingsRouter.get('/status', async (_req, res: Response) => {
     res.json(success({
       managerRoot,
       aiFactoryRoot: PATHS.aiFactoryRoot,
+      host,
+      port,
+      backendUrl,
+      defaultProjectId,
       projects,
       checks,
       ok: checks.every(c => c.ok),
     }));
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json(error(message));
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }
 });

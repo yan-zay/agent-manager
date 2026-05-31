@@ -1,6 +1,13 @@
 <template>
   <div class="page-header">
     <h1>Issues</h1>
+    <n-select
+      v-model:value="projectsStore.currentProjectId"
+      :options="projectsStore.projectOptions"
+      style="width: 220px"
+      size="small"
+      @update:value="onProjectChange"
+    />
   </div>
 
   <IssueFilters @search="onSearch" style="margin-bottom:16px" />
@@ -36,9 +43,11 @@ import { NButton, NTag } from 'naive-ui';
 import type { DataTableColumns, TagProps } from 'naive-ui';
 import IssueFilters from '../components/issues/IssueFilters.vue';
 import { useIssuesStore, type IssueRow } from '../stores/issues';
+import { useProjectsStore } from '../stores/projects';
 import { useSocket } from '../composables/useSocket';
 
 const store = useIssuesStore();
+const projectsStore = useProjectsStore();
 const router = useRouter();
 const socket = useSocket();
 
@@ -99,9 +108,16 @@ const currentFilters = ref({} as Record<string, string>);
 function loadCurrentPage() {
   store.loadIssues({
     ...currentFilters.value,
+    ...(projectsStore.currentProjectId ? { project_id: projectsStore.currentProjectId } : {}),
     page: currentPage.value,
     limit: pageSize.value,
   });
+}
+
+function onProjectChange(projectId: string) {
+  projectsStore.setCurrentProjectId(projectId);
+  currentPage.value = 1;
+  loadCurrentPage();
 }
 
 function onSearch(filters: Record<string, string>) {
@@ -132,7 +148,8 @@ function handleIssueChanged() {
   loadCurrentPage();
 }
 
-onMounted(() => {
+onMounted(async () => {
+  await projectsStore.loadProjects();
   loadCurrentPage();
   socket.connect();
   socket.onEvent('issue:changed', handleIssueChanged);

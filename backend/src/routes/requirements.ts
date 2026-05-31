@@ -1,8 +1,10 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { PATHS } from '../utils/paths';
 import { success, error } from '../utils/result';
+import { getErrorMessage, getErrorStatus } from '../utils/http';
 
 export const requirementsRouter = Router();
 
@@ -14,20 +16,23 @@ function formatTimestamp(): string {
   const h = String(now.getHours()).padStart(2, '0');
   const mi = String(now.getMinutes()).padStart(2, '0');
   const s = String(now.getSeconds()).padStart(2, '0');
-  return `${y}${mo}${d}-${h}${mi}${s}`;
+  const ms = String(now.getMilliseconds()).padStart(3, '0');
+  return `${y}${mo}${d}-${h}${mi}${s}${ms}`;
 }
 
-requirementsRouter.get('/', (_req: Request, res: Response) => {
+requirementsRouter.get('/', async (_req: Request, res: Response) => {
   try {
     if (!fs.existsSync(PATHS.requirementsDir)) {
       res.json(success([]));
       return;
     }
 
-    const files = fs.readdirSync(PATHS.requirementsDir)
-      .filter(f => f.endsWith('.md'))
-      .map(f => {
-        const stat = fs.statSync(path.join(PATHS.requirementsDir, f));
+    const entries = await fs.promises.readdir(PATHS.requirementsDir);
+    const mdFiles = entries.filter(f => f.endsWith('.md'));
+
+    const files = await Promise.all(
+      mdFiles.map(async f => {
+        const stat = await fs.promises.stat(path.join(PATHS.requirementsDir, f));
         return {
           name: f,
           path: path.join(PATHS.requirementsDir, f),
@@ -35,16 +40,53 @@ requirementsRouter.get('/', (_req: Request, res: Response) => {
           modifiedAt: stat.mtime.toISOString(),
         };
       })
-      .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+    );
 
+    files.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
     res.json(success(files));
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json(error(message));
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }
 });
 
-requirementsRouter.post('/', (req: Request, res: Response) => {
+requirementsRouter.get('/:name', async (req: Request, res: Response) => {
+  try {
+    const fileName = path.basename(req.params.name as string);
+    if (!fileName.endsWith('.md')) {
+      res.status(400).json(error('Requirement name must be a markdown file'));
+      return;
+    }
+
+    const filePath = path.join(PATHS.requirementsDir, fileName);
+    const resolvedDir = path.resolve(PATHS.requirementsDir);
+    const resolvedFile = path.resolve(filePath);
+    if (!resolvedFile.startsWith(resolvedDir + path.sep)) {
+      res.status(400).json(error('Invalid requirement name'));
+      return;
+    }
+
+    const [content, stat] = await Promise.all([
+      fs.promises.readFile(resolvedFile, 'utf-8'),
+      fs.promises.stat(resolvedFile),
+    ]);
+
+    res.json(success({
+      name: fileName,
+      path: resolvedFile,
+      size: stat.size,
+      modifiedAt: stat.mtime.toISOString(),
+      content,
+    }));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      res.status(404).json(error('Requirement file not found'));
+      return;
+    }
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
+  }
+});
+
+requirementsRouter.post('/', async (req: Request, res: Response) => {
   try {
     const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
     const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
@@ -65,15 +107,15 @@ requirementsRouter.post('/', (req: Request, res: Response) => {
     }
 
     if (!fs.existsSync(PATHS.requirementsDir)) {
-      fs.mkdirSync(PATHS.requirementsDir, { recursive: true });
+      await fs.promises.mkdir(PATHS.requirementsDir, { recursive: true });
     }
 
-    const safeTitle = title.replace(/[^a-zA-Z0-9一-鿿_-]/g, '-').slice(0, 80);
-    const fileName = `${formatTimestamp()}-${safeTitle}.md`;
+    const safeTitle = title.replace(/[^a-zA-Z0-9一-鿿_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 80) || 'requirement';
+    const fileName = `${formatTimestamp()}-${crypto.randomBytes(3).toString('hex')}-${safeTitle}.md`;
     const filePath = path.join(PATHS.requirementsDir, fileName);
 
     const fileContent = `# ${title}\n\n创建时间: ${new Date().toISOString()}\n来源: ai_factory-manager\n\n---\n\n${content}\n`;
-    fs.writeFileSync(filePath, fileContent, 'utf-8');
+    await fs.promises.writeFile(filePath, fileContent, { encoding: 'utf-8', flag: 'wx' });
 
     res.json(success({
       fileName,
@@ -81,7 +123,6 @@ requirementsRouter.post('/', (req: Request, res: Response) => {
       message: '需求文件已创建，请在 A 节点窗口中处理该请求。',
     }));
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json(error(message));
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }
 });

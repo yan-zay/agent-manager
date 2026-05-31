@@ -25,9 +25,11 @@
 import { computed, h, ref, onMounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import type { MenuOption } from 'naive-ui';
+import { useApi } from '../../composables/useApi';
 
 const router = useRouter();
 const route = useRoute();
+const api = useApi();
 const backendOk = ref(false);
 
 const currentRoute = computed(() => route.path);
@@ -45,15 +47,15 @@ const menuOptions: MenuOption[] = [
   { label: 'Dashboard', key: '/', icon: renderIcon('📊') },
   { label: 'Issues', key: '/issues', icon: renderIcon('📋') },
   { label: 'Workers', key: '/workers', icon: renderIcon('🖥️') },
+  { label: 'Projects', key: '/projects', icon: renderIcon('📁') },
   { label: 'Logs', key: '/logs', icon: renderIcon('📄') },
+  { label: 'Requirements', key: '/requirements', icon: renderIcon('📝') },
   { label: 'Settings', key: '/settings', icon: renderIcon('⚙') },
-  { label: 'New Requirement', key: '/requirements/new', icon: renderIcon('✏️') },
 ];
 
 onMounted(async () => {
   try {
-    const res = await fetch('/api/health');
-    const data = await res.json();
+    const data = await api.health();
     backendOk.value = data?.success === true;
   } catch {
     backendOk.value = false;

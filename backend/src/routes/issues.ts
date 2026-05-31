@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { getIssues, getIssueById, transitionIssueWithAudit } from '../services/issue-service';
+import { getAllowedTransitionTargets, getIssues, getIssueById, transitionIssueWithAudit } from '../services/issue-service';
 import { getIssueLogs } from '../services/issue-log-service';
 import { getPullRequestStatus } from '../services/github-service';
 import { success, error, paginated } from '../utils/result';
@@ -44,8 +44,7 @@ issuesRouter.get('/:id', async (req: Request, res: Response) => {
 
     res.json(success(issue));
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json(error(message));
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }
 });
 
@@ -60,8 +59,30 @@ issuesRouter.get('/:id/logs', async (req: Request, res: Response) => {
     const logs = await getIssueLogs(id);
     res.json(success(logs));
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json(error(message));
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
+  }
+});
+
+issuesRouter.get('/:id/transitions', async (req: Request, res: Response) => {
+  try {
+    const id = parseInt(req.params.id as string);
+    if (isNaN(id)) {
+      res.status(400).json(error('Invalid issue ID'));
+      return;
+    }
+
+    const issue = await getIssueById(id);
+    if (!issue) {
+      res.status(404).json(error(`Issue #${id} not found`));
+      return;
+    }
+
+    res.json(success({
+      from: issue.workflow_state,
+      transitions: getAllowedTransitionTargets(issue.workflow_state),
+    }));
+  } catch (err) {
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }
 });
 
@@ -85,6 +106,8 @@ issuesRouter.post('/:id/transition', async (req: Request, res: Response) => {
       return;
     }
 
+    let verifiedPrNumber: number | undefined;
+
     if (currentIssue.workflow_state === 'waiting_merge' && toState === 'completed') {
       if (!currentIssue.current_pr_number) {
         res.status(409).json(error('Cannot complete: no PR associated with this issue'));
@@ -100,9 +123,10 @@ issuesRouter.post('/:id/transition', async (req: Request, res: Response) => {
         res.status(409).json(error(`Cannot complete: PR #${currentIssue.current_pr_number} is not merged`));
         return;
       }
+      verifiedPrNumber = currentIssue.current_pr_number;
     }
 
-    const result = await transitionIssueWithAudit(id, toState);
+    const result = await transitionIssueWithAudit(id, toState, { verifiedPrNumber });
 
     if (!result.success) {
       res.status(409).json(error(result.error || 'Transition failed'));
@@ -120,7 +144,6 @@ issuesRouter.post('/:id/transition', async (req: Request, res: Response) => {
       logId: result.logId,
     }));
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json(error(message));
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }
 });

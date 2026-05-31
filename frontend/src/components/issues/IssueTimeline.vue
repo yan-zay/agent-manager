@@ -9,8 +9,8 @@
         :time="formatTime(log.created_at)"
       >
         <span style="font-size:12px; color:#64748b">
-          {{ log.from_state }} -> {{ log.to_state }}
-          <template v-if="log.actor_name">by {{ log.actor_name }}</template>
+          <template v-if="log.from_state || log.to_state">{{ log.from_state || '?' }} -> {{ log.to_state || '?' }}</template>
+          <template v-if="log.actor_name"> by {{ log.actor_name }}</template>
           <template v-if="log.message"> - {{ log.message }}</template>
         </span>
       </n-timeline-item>

@@ -30,14 +30,9 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import type { WorkerSummary } from '../../stores/workers';
 
-interface WorkerInfo {
-  workerId: string;
-  managed: boolean;
-  status: string;
-}
-
-const props = defineProps<{ workers: WorkerInfo[] }>();
+const props = defineProps<{ workers: WorkerSummary[] }>();
 
 const activeCount = computed(() => props.workers.filter(w => w.status !== 'stopped').length);
 const managedCount = computed(() => props.workers.filter(w => w.managed).length);
