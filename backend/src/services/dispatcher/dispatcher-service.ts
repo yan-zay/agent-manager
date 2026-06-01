@@ -29,6 +29,13 @@ export {
   formatQueueSnapshot,
 } from './queue-snapshot-service';
 
+export {
+  getRuns,
+  getRun,
+  getRunCycles,
+  getRecentRun,
+} from './dispatcher-runs';
+
 export type {
   DispatcherStatus,
   DispatcherConfig,
@@ -39,4 +46,9 @@ export type {
   CycleResult,
   CycleAction,
   QueueSnapshot,
+} from './dispatcher-types';
+
+export type {
+  DispatcherRunRecord,
+  DispatcherCycleRecord,
 } from './dispatcher-types';

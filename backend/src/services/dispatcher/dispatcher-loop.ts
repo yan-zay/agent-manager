@@ -9,6 +9,13 @@ import { processChangesRequested } from './changes-recovery-service';
 import { syncMergedPRs } from './merge-sync-service';
 import { ensureWorkerPoolAlive } from './worker-supervisor-service';
 import { captureQueueSnapshot, formatQueueSnapshot } from './queue-snapshot-service';
+import {
+  recordRunStart,
+  recordRunStop,
+  recordRunFailure,
+  updateRunStats,
+  recordCycle,
+} from './dispatcher-runs';
 import { loadProjectsConfig, type ProjectConfig } from '../../config';
 import type {
   DispatcherStatus, DispatcherConfig, DispatcherStatusSnapshot,
@@ -103,6 +110,20 @@ export async function startDispatcher(config: DispatcherConfig): Promise<boolean
     message: `Dispatcher started (runId=${currentRunId}, interval=${config.intervalSeconds}s, dryRun=${config.dryRun})`,
   });
 
+  // Record run start in database
+  try {
+    await recordRunStart({ runId: currentRunId, projectId: config.projectId });
+  } catch (err) {
+    // Non-fatal: log but continue
+    emitDispatcherEvent({
+      runId: currentRunId,
+      projectId: config.projectId,
+      level: 'warn',
+      category: 'lifecycle',
+      message: `Failed to record run start: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+
   broadcast('dispatcher:status', getDispatcherStatus());
 
   // Start the loop
@@ -134,6 +155,26 @@ export async function stopDispatcher(): Promise<void> {
   }
 
   await releaseLock(projectId);
+
+  // Record run stop in database
+  if (currentRunId) {
+    try {
+      await recordRunStop({
+        runId: currentRunId,
+        stoppedBy: 'user',
+        stopReason: 'Manual stop',
+      });
+    } catch (err) {
+      // Non-fatal: log but continue
+      emitDispatcherEvent({
+        runId: currentRunId,
+        projectId,
+        level: 'warn',
+        category: 'lifecycle',
+        message: `Failed to record run stop: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
 
   currentStatus = 'stopped';
   const prevRunId = currentRunId;
@@ -210,6 +251,13 @@ async function runLoop(config: DispatcherConfig): Promise<void> {
       message: `Cycle error: ${lastError}`,
     });
     broadcast('dispatcher:error', { message: lastError });
+
+    // Record run failure
+    if (currentRunId) {
+      try {
+        await recordRunFailure(currentRunId, lastError);
+      } catch { /* ignore */ }
+    }
   }
 
   // Schedule next cycle
@@ -363,6 +411,39 @@ async function executeCycle(config: DispatcherConfig, runId: string, updateGloba
   };
 
   broadcast('dispatcher:cycle-end', result);
+
+  // Record cycle in database
+  try {
+    await recordCycle({
+      runId,
+      cycleIndex: cycleNum,
+      startedAt: startedAtIso,
+      durationMs,
+      actionsTaken: allActions.length,
+      errors: errors.length,
+      queueSnapshot,
+      errorDetails: errors.length > 0 ? errors : undefined,
+    });
+    console.log(`[dispatcher] Recorded cycle ${cycleNum} for run ${runId}`);
+  } catch (err) {
+    // Non-fatal: log but continue
+    const errMsg = `Failed to record cycle: ${err instanceof Error ? err.message : String(err)}`;
+    console.error(`[dispatcher] ${errMsg}`);
+    emitDispatcherEvent({
+      runId,
+      projectId: config.projectId,
+      level: 'warn',
+      category: 'lifecycle',
+      message: errMsg,
+    });
+  }
+
+  // Update run stats
+  if (updateGlobals && currentRunId) {
+    try {
+      await updateRunStats(currentRunId, cycleCount, allActions.length, errors.length);
+    } catch { /* ignore */ }
+  }
 
   // Log errors
   for (const err of errors) {

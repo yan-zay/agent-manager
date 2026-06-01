@@ -14,6 +14,9 @@ import {
   getRecentEvents,
   getEventsFromDb,
   captureQueueSnapshot,
+  getRuns,
+  getRun,
+  getRunCycles,
 } from '../services/dispatcher/dispatcher-service';
 import type { DispatcherConfig, DispatcherEventLevel, DispatcherEventCategory } from '../services/dispatcher/dispatcher-types';
 
@@ -161,6 +164,46 @@ dispatcherRouter.get('/queue', async (req, res, next) => {
     const project_id = (req.query.project_id as string) || 'ZTSB';
     const snapshot = await captureQueueSnapshot(project_id);
     res.json(success(snapshot));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/dispatcher/runs
+dispatcherRouter.get('/runs', async (req, res, next) => {
+  try {
+    const { project_id, limit, offset } = req.query;
+    const result = await getRuns(
+      project_id as string | undefined,
+      limit ? parsePositiveInt(limit, { name: 'limit', defaultValue: 50, max: 200 }) : 50,
+      offset ? parsePositiveInt(offset, { name: 'offset', defaultValue: 0 }) : 0
+    );
+    res.json(success(result));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/dispatcher/runs/:runId
+dispatcherRouter.get('/runs/:runId', async (req, res, next) => {
+  try {
+    const { runId } = req.params;
+    const run = await getRun(runId);
+    if (!run) {
+      throw new HttpError(404, 'Run not found');
+    }
+    res.json(success(run));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/dispatcher/runs/:runId/cycles
+dispatcherRouter.get('/runs/:runId/cycles', async (req, res, next) => {
+  try {
+    const { runId } = req.params;
+    const cycles = await getRunCycles(runId);
+    res.json(success(cycles));
   } catch (err) {
     next(err);
   }
