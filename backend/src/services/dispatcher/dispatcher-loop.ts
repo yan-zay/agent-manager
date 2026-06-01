@@ -9,6 +9,9 @@ import { processChangesRequested } from './changes-recovery-service';
 import { syncMergedPRs } from './merge-sync-service';
 import { ensureWorkerPoolAlive } from './worker-supervisor-service';
 import { captureQueueSnapshot, formatQueueSnapshot } from './queue-snapshot-service';
+import { detectStuckIssues } from '../stuck-issue-service';
+import { checkWorkerHealth } from '../worker-health-service';
+import { createAlert, dedupeAlert } from '../alert-service';
 import {
   recordRunStart,
   recordRunStop,
@@ -387,13 +390,72 @@ async function executeCycle(config: DispatcherConfig, runId: string, updateGloba
     }
   }
 
-  // 7. Capture queue snapshot
+  // 7. Health checks (stuck issues, worker health)
+  let alertCount = 0;
+  try {
+    const stuckIssues = await detectStuckIssues(config.projectId);
+    for (const si of stuckIssues) {
+      const title = `Stuck: ${si.workflow_state} #${si.issue_id}`;
+      const isDup = await dedupeAlert(config.projectId, 'stuck-issue', title);
+      if (!isDup) {
+        await createAlert({
+          project_id: config.projectId,
+          issue_id: si.issue_id,
+          severity: si.stuck_duration_minutes > 120 ? 'critical' : 'warn',
+          category: 'stuck-issue',
+          title,
+          message: `Issue #${si.issue_id} has been in ${si.workflow_state} for ${si.stuck_duration_minutes} minutes. ${si.reason}`,
+        });
+        alertCount++;
+      }
+    }
+  } catch (err) {
+    // Non-fatal
+    emitDispatcherEvent({
+      runId,
+      projectId: config.projectId,
+      level: 'warn',
+      category: 'error',
+      message: `Stuck issue detection error: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+
+  try {
+    const healthIssues = await checkWorkerHealth(config.projectId);
+    for (const hi of healthIssues) {
+      const title = `Worker ${hi.issue_type}: ${hi.worker_id}`;
+      const isDup = await dedupeAlert(config.projectId, 'worker-health', title);
+      if (!isDup) {
+        await createAlert({
+          project_id: config.projectId,
+          worker_id: hi.worker_id,
+          severity: hi.issue_type === 'process_died' ? 'critical' : 'warn',
+          category: 'worker-health',
+          title,
+          message: hi.message,
+          payload: hi.details,
+        });
+        alertCount++;
+      }
+    }
+  } catch (err) {
+    // Non-fatal
+    emitDispatcherEvent({
+      runId,
+      projectId: config.projectId,
+      level: 'warn',
+      category: 'error',
+      message: `Worker health check error: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+
+  // 8. Capture queue snapshot
   const queueSnapshot = await captureQueueSnapshot(config.projectId, runId);
 
   // Broadcast queue snapshot
   broadcast('dispatcher:queue', queueSnapshot);
 
-  // 8. Log cycle summary
+  // 9. Log cycle summary
   const durationMs = Date.now() - cycleStart;
   if (updateGlobals) {
     lastCycleDurationMs = durationMs;
@@ -405,8 +467,8 @@ async function executeCycle(config: DispatcherConfig, runId: string, updateGloba
     projectId: config.projectId,
     level: 'event',
     category: 'queue',
-    message: `[cycle ${cycleNum}] ${summary} | actions=${allActions.length} errors=${errors.length} duration=${durationMs}ms`,
-    payload: { queueSnapshot, actionCount: allActions.length, errorCount: errors.length },
+    message: `[cycle ${cycleNum}] ${summary} | actions=${allActions.length} errors=${errors.length} alerts=${alertCount} duration=${durationMs}ms`,
+    payload: { queueSnapshot, actionCount: allActions.length, errorCount: errors.length, alertCount },
   });
 
   // Broadcast cycle end

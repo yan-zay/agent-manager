@@ -35,6 +35,25 @@
         </n-grid-item>
       </n-grid>
 
+      <!-- Alerts Summary -->
+      <n-card title="Alerts" size="small" style="margin-top: 16px">
+        <template #header-extra>
+          <n-button text type="primary" @click="$router.push('/alerts')">View All →</n-button>
+        </template>
+        <n-space :size="16" align="center">
+          <n-tag :type="alertSummary.total_open > 0 ? 'warning' : 'success'" size="medium" :bordered="false">
+            Open: {{ alertSummary.total_open }}
+          </n-tag>
+          <n-tag v-if="alertSummary.by_severity.critical > 0" type="error" size="medium" :bordered="false">
+            Critical: {{ alertSummary.by_severity.critical }}
+          </n-tag>
+          <n-tag v-if="alertSummary.by_severity.warn > 0" type="warning" size="medium" :bordered="false">
+            Warning: {{ alertSummary.by_severity.warn }}
+          </n-tag>
+          <n-text v-if="alertSummary.total_open === 0" depth="3" style="font-size: 13px">No open alerts</n-text>
+        </n-space>
+      </n-card>
+
       <RecentEvents :events="store.state.recentEvents" style="margin-top: 16px" />
 
       <!-- Dispatcher Quick Info -->
@@ -189,11 +208,17 @@ interface GitHubApiStats {
   lastCallAt: string | null;
 }
 
+interface AlertSummary {
+  total_open: number;
+  by_severity: { info: number; warn: number; critical: number };
+}
+
 const dispatcherStatus = ref<DispatcherStatusSnapshot>({ status: 'stopped', runId: null, cycleCount: 0 });
 const queueSnapshot = ref<Record<string, number> | null>(null);
 const recentDispatcherEvents = ref<DispatcherEvent[]>([]);
 const lastRun = ref<RunRecord | null>(null);
 const githubStats = ref<GitHubApiStats | null>(null);
+const alertSummary = ref<AlertSummary>({ total_open: 0, by_severity: { info: 0, warn: 0, critical: 0 } });
 
 function formatDispatcherTime(iso: string): string {
   try {
@@ -217,12 +242,13 @@ function onProjectChange(projectId: string) {
 
 async function loadDispatcherInfo() {
   try {
-    const [statusRes, eventsRes, queueRes, runsRes, statsRes] = await Promise.all([
+    const [statusRes, eventsRes, queueRes, runsRes, statsRes, alertsRes] = await Promise.all([
       api.getDispatcherStatus(),
       api.getDispatcherEvents({ limit: 5 }),
       api.getDispatcherQueue(projectsStore.currentProjectId || 'ZTSB'),
       api.getDispatcherRuns({ limit: 1 }),
       api.getGitHubStats(),
+      api.getAlertSummary(projectsStore.currentProjectId || undefined),
     ]);
     if (statusRes.success && statusRes.data) {
       dispatcherStatus.value = statusRes.data as DispatcherStatusSnapshot;
@@ -239,6 +265,9 @@ async function loadDispatcherInfo() {
     }
     if (statsRes.success && statsRes.data) {
       githubStats.value = statsRes.data as GitHubApiStats;
+    }
+    if (alertsRes.success && alertsRes.data) {
+      alertSummary.value = alertsRes.data as AlertSummary;
     }
   } catch { /* ignore */ }
 }

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { getDefaultProjectId } from '../config';
 import { getAllWorkers, startWorker, stopWorker, restartWorker } from '../services/worker-service';
+import { getWorkerHealthSummary } from '../services/worker-health-service';
 import { success, error } from '../utils/result';
 import { getErrorMessage, getErrorStatus } from '../utils/http';
 import { publishWorkersChanged } from '../ws';
@@ -87,6 +88,58 @@ workersRouter.post('/:workerId/restart', async (req: Request, res: Response) => 
       warning: result.warning,
       restarted: true,
     }));
+  } catch (err) {
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
+  }
+});
+
+workersRouter.get('/health', async (req: Request, res: Response) => {
+  try {
+    const projectId = (req.query.project_id as string) || getDefaultProjectId();
+    const summary = await getWorkerHealthSummary(projectId);
+    res.json(success(summary));
+  } catch (err) {
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
+  }
+});
+
+workersRouter.post('/:workerId/recover', async (req: Request, res: Response) => {
+  try {
+    const workerId = req.params.workerId as string;
+    const action = typeof req.body?.action === 'string' ? req.body.action.trim() : '';
+
+    if (!action || !['restart', 'mark_halted', 'clear'].includes(action)) {
+      res.status(400).json(error('Invalid action. Must be: restart, mark_halted, or clear'));
+      return;
+    }
+
+    if (action === 'restart') {
+      const result = await restartWorker(workerId);
+      if (!result.success) {
+        res.status(400).json(error(result.error || 'Failed to restart worker'));
+        return;
+      }
+      void publishWorkersChanged().catch(() => {});
+      res.json(success({ workerId, action: 'restart', pid: result.pid }));
+      return;
+    }
+
+    if (action === 'mark_halted') {
+      // Stop the worker if managed
+      const stopResult = await stopWorker(workerId);
+      if (!stopResult.success) {
+        res.status(400).json(error(stopResult.error || 'Failed to stop worker'));
+        return;
+      }
+      void publishWorkersChanged().catch(() => {});
+      res.json(success({ workerId, action: 'mark_halted' }));
+      return;
+    }
+
+    // action === 'clear' — just acknowledge, remove from registry
+    const stopResult = await stopWorker(workerId);
+    void publishWorkersChanged().catch(() => {});
+    res.json(success({ workerId, action: 'clear', stopped: stopResult.success }));
   } catch (err) {
     res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }

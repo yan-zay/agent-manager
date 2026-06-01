@@ -70,6 +70,11 @@ const router = createRouter({
       name: 'dispatcher-settings',
       component: () => import('../views/DispatcherSettingsView.vue'),
     },
+    {
+      path: '/alerts',
+      name: 'alerts',
+      component: () => import('../views/AlertsView.vue'),
+    },
   ],
 });
 

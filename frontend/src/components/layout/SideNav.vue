@@ -48,6 +48,7 @@ const menuOptions: MenuOption[] = [
   { label: 'Dispatcher', key: '/dispatcher', icon: renderIcon('🚀') },
   { label: 'Issues', key: '/issues', icon: renderIcon('📋') },
   { label: 'Workers', key: '/workers', icon: renderIcon('🖥️') },
+  { label: 'Alerts', key: '/alerts', icon: renderIcon('🔔') },
   { label: 'Projects', key: '/projects', icon: renderIcon('📁') },
   { label: 'Logs', key: '/logs', icon: renderIcon('📄') },
   { label: 'Requirements', key: '/requirements', icon: renderIcon('📝') },

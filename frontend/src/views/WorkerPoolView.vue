@@ -81,11 +81,23 @@
               <n-descriptions-item label="Issue">
                 {{ w.currentIssueId ? '#' + w.currentIssueId : '-' }}
               </n-descriptions-item>
+              <n-descriptions-item v-if="getWorkerHealthStatus(w.workerId)" label="Health">
+                <n-tag :type="getWorkerHealthStatus(w.workerId) === 'healthy' ? 'success' : 'error'" size="tiny" :bordered="false">
+                  {{ getWorkerHealthStatus(w.workerId) }}
+                </n-tag>
+              </n-descriptions-item>
             </n-descriptions>
             <template #action>
               <n-space v-if="w.managed" :size="8">
                 <n-button size="tiny" @click="stop(w.workerId)" :loading="stoppingId === w.workerId">Stop</n-button>
                 <n-button size="tiny" @click="restart(w.workerId)" :loading="restartingId === w.workerId">Restart</n-button>
+                <n-button
+                  v-if="getWorkerHealthStatus(w.workerId) !== 'healthy'"
+                  size="tiny"
+                  type="warning"
+                  @click="recover(w.workerId)"
+                  :loading="recoveringId === w.workerId"
+                >Recover</n-button>
               </n-space>
               <n-text v-else depth="3" style="font-size:12px">
                 External - use taskkill to stop
@@ -106,6 +118,7 @@ import { useMessage } from 'naive-ui';
 import { useWorkersStore, type WorkerSummary } from '../stores/workers';
 import { useProjectsStore } from '../stores/projects';
 import { useSocket } from '../composables/useSocket';
+import { useApi } from '../composables/useApi';
 
 dayjs.extend(relativeTime);
 
@@ -113,12 +126,15 @@ const store = useWorkersStore();
 const projectsStore = useProjectsStore();
 const message = useMessage();
 const socket = useSocket();
+const api = useApi();
 const roleFilter = ref('all');
 const showStopped = ref(false);
 const startingB = ref(false);
 const startingC = ref(false);
 const stoppingId = ref<string | null>(null);
 const restartingId = ref<string | null>(null);
+const recoveringId = ref<string | null>(null);
+const healthIssues = ref<{ worker_id: string; issue_type: string; message: string }[]>([]);
 
 const activeCount = computed(() =>
   store.workers.filter(w => w.status !== 'stopped').length
@@ -256,13 +272,48 @@ async function restart(id: string) {
   }
 }
 
+function getWorkerHealthStatus(workerId: string): string | null {
+  const issue = healthIssues.value.find(h => h.worker_id === workerId);
+  return issue ? issue.issue_type : 'healthy';
+}
+
+async function loadHealthData() {
+  try {
+    const res = await api.getWorkerHealth(projectsStore.currentProjectId || undefined);
+    if (res.success && res.data) {
+      const data = res.data as { issues: { worker_id: string; issue_type: string; message: string }[] };
+      healthIssues.value = data.issues || [];
+    }
+  } catch { /* ignore */ }
+}
+
+async function recover(workerId: string) {
+  recoveringId.value = workerId;
+  try {
+    const res = await api.recoverWorker(workerId, 'restart');
+    if (res.success) {
+      message.success(`Worker ${workerId} recovery initiated`);
+      await store.loadWorkers();
+      await loadHealthData();
+    } else {
+      message.error(res.error || 'Failed to recover worker');
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : 'Failed');
+  } finally {
+    recoveringId.value = null;
+  }
+}
+
 function handleWorkerChanged() {
   store.loadWorkers();
+  loadHealthData();
 }
 
 onMounted(() => {
   projectsStore.loadProjects();
   store.loadWorkers();
+  loadHealthData();
   socket.connect();
   socket.onEvent('worker:changed', handleWorkerChanged);
 });

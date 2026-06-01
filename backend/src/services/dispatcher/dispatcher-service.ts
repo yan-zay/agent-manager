@@ -59,3 +59,19 @@ export type {
   DispatcherRunRecord,
   DispatcherCycleRecord,
 } from './dispatcher-types';
+
+export { detectStuckIssues } from '../stuck-issue-service';
+export type { StuckIssue } from '../stuck-issue-service';
+
+export { checkWorkerHealth, getWorkerHealthSummary } from '../worker-health-service';
+export type { WorkerHealthIssue } from '../worker-health-service';
+
+export {
+  createAlert,
+  listAlerts,
+  resolveAlert,
+  dedupeAlert,
+  countOpenAlerts,
+  getAlertSummary,
+} from '../alert-service';
+export type { Alert, CreateAlertParams } from '../alert-service';

@@ -15,6 +15,7 @@ import { requirementsRouter } from './routes/requirements';
 import { settingsRouter } from './routes/settings';
 import { dispatcherRouter } from './routes/dispatcher';
 import { projectConfigRouter } from './routes/project-config';
+import { alertsRouter } from './routes/alerts';
 
 async function main() {
   const config = loadConfig();
@@ -39,6 +40,7 @@ async function main() {
   app.use('/api/v1/requirements', requirementsRouter);
   app.use('/api/v1/settings', settingsRouter);
   app.use('/api/v1/dispatcher', dispatcherRouter);
+  app.use('/api/v1/alerts', alertsRouter);
 
   // Unified error handler — returns JSON envelope instead of Express default HTML
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

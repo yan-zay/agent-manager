@@ -110,6 +110,36 @@ export function useApi() {
     resetProjectConfig: (projectId: string) =>
       request(`/projects/${projectId}/config/reset`, { method: 'POST' }),
 
+    // Alerts
+    getAlerts: (params?: { project_id?: string; status?: string; severity?: string; category?: string; limit?: number; offset?: number }) => {
+      const qs = new URLSearchParams();
+      if (params?.project_id) qs.set('project_id', params.project_id);
+      if (params?.status) qs.set('status', params.status);
+      if (params?.severity) qs.set('severity', params.severity);
+      if (params?.category) qs.set('category', params.category);
+      if (params?.limit) qs.set('limit', String(params.limit));
+      if (params?.offset != null) qs.set('offset', String(params.offset));
+      return request(`/alerts?${qs.toString()}`);
+    },
+    getAlertSummary: (projectId?: string) => {
+      const qs = projectId ? `?${new URLSearchParams({ project_id: projectId }).toString()}` : '';
+      return request(`/alerts/summary${qs}`);
+    },
+    resolveAlert: (id: number, resolvedBy: string) =>
+      request(`/alerts/${id}/resolve`, { method: 'POST', body: JSON.stringify({ resolved_by: resolvedBy }) }),
+
+    // Issue retry
+    retryIssue: (id: number, reason: string) =>
+      request(`/issues/${id}/retry`, { method: 'POST', body: JSON.stringify({ reason }) }),
+
+    // Worker health
+    getWorkerHealth: (projectId?: string) => {
+      const qs = projectId ? `?${new URLSearchParams({ project_id: projectId }).toString()}` : '';
+      return request(`/workers/health${qs}`);
+    },
+    recoverWorker: (workerId: string, action: string) =>
+      request(`/workers/${workerId}/recover`, { method: 'POST', body: JSON.stringify({ action }) }),
+
     health: () => fetch('/api/health').then(r => r.json()),
   };
 }
