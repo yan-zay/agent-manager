@@ -18,74 +18,42 @@
 
 ---
 
-## V3-1: 可观测
+## V3-1: 可观测 ✅
 
 **目标**: 出了问题能解释、能回放
 
 ### 数据库
 
-```sql
--- 运行历史表
-CREATE TABLE IF NOT EXISTS dispatcher_runs (
-  id BIGINT PRIMARY KEY AUTO_INCREMENT,
-  run_id VARCHAR(64) NOT NULL UNIQUE,
-  project_id VARCHAR(64) NOT NULL,
-  status VARCHAR(32) NOT NULL DEFAULT 'running',
-  started_at DATETIME(3) NOT NULL,
-  stopped_at DATETIME(3) NULL,
-  duration_ms INT NULL,
-  cycle_count INT DEFAULT 0,
-  action_count INT DEFAULT 0,
-  error_count INT DEFAULT 0,
-  stopped_by VARCHAR(64) NULL,
-  stop_reason TEXT NULL,
-  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  KEY idx_project_time (project_id, started_at)
-);
-
--- 周期明细表
-CREATE TABLE IF NOT EXISTS dispatcher_cycles (
-  id BIGINT PRIMARY KEY AUTO_INCREMENT,
-  run_id VARCHAR(64) NOT NULL,
-  cycle_index INT NOT NULL,
-  started_at DATETIME(3) NOT NULL,
-  duration_ms INT NULL,
-  actions_taken INT DEFAULT 0,
-  errors INT DEFAULT 0,
-  queue_snapshot JSON NULL,
-  error_details JSON NULL,
-  KEY idx_run_cycle (run_id, cycle_index)
-);
-```
+- [x] `dispatcher_runs` 表创建成功
+- [x] `dispatcher_cycles` 表创建成功
 
 ### API
 
-| Method | Path | 说明 |
-|--------|------|------|
-| GET | `/api/v1/dispatcher/runs` | 运行历史列表 |
-| GET | `/api/v1/dispatcher/runs/:runId` | 单次运行详情 |
-| GET | `/api/v1/dispatcher/runs/:runId/cycles` | 周期明细 |
-
-### 前端
-
-- `/dispatcher/runs` 页面：运行历史列表，支持按项目、状态、时间筛选
-- `/dispatcher/runs/:runId` 页面：单次运行详情，周期耗时图表，错误详情
+| Method | Path | 说明 | 状态 |
+|--------|------|------|------|
+| GET | `/api/v1/dispatcher/runs` | 运行历史列表 | ✅ |
+| GET | `/api/v1/dispatcher/runs/:runId` | 单次运行详情 | ✅ |
+| GET | `/api/v1/dispatcher/runs/:runId/cycles` | 周期明细 | ✅ |
+| GET | `/api/v1/dispatcher/github-stats` | GitHub API 统计 | ✅ |
 
 ### GitHub API 监控
 
-- 显示 rate limit、剩余额度、reset 时间
-- 记录 401/403/404/410/5xx 分类统计
-- 对 GitHub 调用加退避和失败策略
+- [x] 显示 rate limit、剩余额度、reset 时间
+- [x] 记录 401/403/404/410/5xx 分类统计
+- [x] 对 GitHub 调用加退避和失败策略
 
 ### 验收标准
 
-- [ ] dispatcher_runs 表创建成功
-- [ ] dispatcher_cycles 表创建成功
-- [ ] 启动/停止 dispatcher 自动记录 run
-- [ ] 每个 cycle 自动记录明细
-- [ ] 前端可查看运行历史
-- [ ] 前端可查看单次运行的 cycle 明细
-- [ ] GitHub API 错误有统计和告警
+- [x] dispatcher_runs 表创建成功
+- [x] dispatcher_cycles 表创建成功
+- [x] 启动/停止 dispatcher 自动记录 run
+- [x] 每个 cycle 自动记录明细
+- [x] GitHub API 错误有统计和告警
+
+### 前端（待 V3-2 实现）
+
+- [ ] `/dispatcher/runs` 页面：运行历史列表
+- [ ] `/dispatcher/runs/:runId` 页面：单次运行详情
 
 ---
 
