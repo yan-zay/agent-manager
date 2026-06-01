@@ -2,6 +2,9 @@
 
 **Date**: 2026-06-01
 **Commit**: c9b1a11
+**Tag**: v2.0-dispatcher-baseline
+**Issue**: #14 (Dispatcher takeover)
+**PR**: #15 (V2 dispatcher takeover baseline)
 **Status**: 封版候选
 
 ---
