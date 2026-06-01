@@ -19,6 +19,7 @@ export interface WorkerSummary {
   startedAt: string | null;
   lastHeartbeat: string | null;
   currentIssueId: number | null;
+  projectId: string | null;
 }
 
 export async function getAllWorkers(): Promise<WorkerSummary[]> {
@@ -48,6 +49,7 @@ export async function getAllWorkers(): Promise<WorkerSummary[]> {
       startedAt: entry.startedAt,
       lastHeartbeat: hb?.lastHeartbeat || null,
       currentIssueId: hb?.currentIssueId || null,
+      projectId: entry.projectId || null,
     });
   }
 
@@ -65,6 +67,7 @@ export async function getAllWorkers(): Promise<WorkerSummary[]> {
       startedAt: null,
       lastHeartbeat: hb.lastHeartbeat,
       currentIssueId: hb.currentIssueId,
+      projectId: hb.projectId || null,
     });
   }
 
@@ -82,6 +85,7 @@ export async function getAllWorkers(): Promise<WorkerSummary[]> {
       startedAt: null,
       lastHeartbeat: lw.lastHeartbeat,
       currentIssueId: null,
+      projectId: null,
     });
   }
 

@@ -45,6 +45,11 @@ const router = createRouter({
       component: () => import('../views/NewRequirementView.vue'),
     },
     {
+      path: '/dispatcher',
+      name: 'dispatcher',
+      component: () => import('../views/DispatcherView.vue'),
+    },
+    {
       path: '/settings',
       name: 'settings',
       component: () => import('../views/SettingsView.vue'),

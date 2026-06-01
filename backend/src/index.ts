@@ -1,9 +1,10 @@
-import express from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import { createServer } from 'http';
 import { loadConfig } from './config';
 import { initDb, queryOne } from './db';
 import { success, error } from './utils/result';
+import { HttpError, getErrorStatus, getErrorMessage } from './utils/http';
 import { setupWebSocket } from './ws';
 import { dashboardRouter } from './routes/dashboard';
 import { issuesRouter } from './routes/issues';
@@ -12,6 +13,7 @@ import { logsRouter } from './routes/logs';
 import { projectsRouter } from './routes/projects';
 import { requirementsRouter } from './routes/requirements';
 import { settingsRouter } from './routes/settings';
+import { dispatcherRouter } from './routes/dispatcher';
 
 async function main() {
   const config = loadConfig();
@@ -34,6 +36,14 @@ async function main() {
   app.use('/api/v1/projects', projectsRouter);
   app.use('/api/v1/requirements', requirementsRouter);
   app.use('/api/v1/settings', settingsRouter);
+  app.use('/api/v1/dispatcher', dispatcherRouter);
+
+  // Unified error handler — returns JSON envelope instead of Express default HTML
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const status = getErrorStatus(err);
+    const message = getErrorMessage(err);
+    res.status(status).json(error(message));
+  });
 
   // Health check
   app.get('/api/health', async (_req, res) => {
@@ -48,6 +58,25 @@ async function main() {
       res.status(500).json(error('Database connection failed'));
     }
   });
+
+  // Auto-start dispatcher if configured
+  const autoStart = process.env.AI_FACTORY_MANAGER_DISPATCHER_AUTO_START === 'true';
+  if (autoStart) {
+    const { startDispatcher } = await import('./services/dispatcher/dispatcher-service');
+    const intervalSeconds = parseInt(process.env.AI_FACTORY_MANAGER_DISPATCHER_INTERVAL_SECONDS || '30', 10);
+    const dryRun = process.env.AI_FACTORY_MANAGER_DISPATCHER_DRY_RUN === 'true';
+    const defaultProject = config.projects[0];
+    if (defaultProject) {
+      startDispatcher({
+        projectId: defaultProject.project_id,
+        intervalSeconds,
+        dryRun,
+        autoStart: true,
+        maxDevWorkers: defaultProject.max_dev_workers || 1,
+        maxReviewWorkers: defaultProject.max_review_workers || 1,
+      }).catch(err => console.error('Auto-start dispatcher failed:', err));
+    }
+  }
 
   httpServer.listen(config.port, config.host, () => {
     console.log(`AI-Factory Manager listening on http://${config.host}:${config.port}`);

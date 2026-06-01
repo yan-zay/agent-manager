@@ -9,6 +9,7 @@ export interface WorkerHeartbeat {
   status: 'starting' | 'idle' | 'working' | 'halted' | 'stopped' | 'unknown';
   lastHeartbeat: string;
   currentIssueId: number | null;
+  projectId: string | null;
 }
 
 /**
@@ -45,6 +46,7 @@ export async function scanWorkerHeartbeats(): Promise<WorkerHeartbeat[]> {
         status: data.status || 'unknown',
         lastHeartbeat: data.last_heartbeat || data.lastHeartbeat || '',
         currentIssueId: data.currentIssueId || data.current_task || null,
+        projectId: data.project_id || data.projectId || null,
       });
     } catch {
       // Skip unparseable files
@@ -74,6 +76,7 @@ export async function scanWorkerHeartbeats(): Promise<WorkerHeartbeat[]> {
       status: isRecent ? 'idle' : 'stopped',
       lastHeartbeat: stat.mtime.toISOString(),
       currentIssueId: null,
+      projectId: null,
     });
   }
 
@@ -118,6 +121,7 @@ export async function scanLogWorkers(): Promise<WorkerHeartbeat[]> {
       status: isRecent ? 'working' : 'stopped',
       lastHeartbeat: stat.mtime.toISOString(),
       currentIssueId: null,
+      projectId: null,
     });
   }
 

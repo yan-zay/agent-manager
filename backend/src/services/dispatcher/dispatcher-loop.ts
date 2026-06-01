@@ -1,0 +1,383 @@
+// Dispatcher loop — main D-dispatcher orchestration
+
+import { emitDispatcherEvent, getRecentEvents, clearRingBuffer } from './dispatcher-events';
+import { acquireLock, releaseLock, getLockState, checkLockInDb } from './dispatcher-lock';
+import { syncGitHubIssuesToMySQL } from './github-sync-service';
+import { syncLabelsToGitHub } from './label-sync-service';
+import { recoverExpiredClaims } from './claim-recovery-service';
+import { processChangesRequested } from './changes-recovery-service';
+import { syncMergedPRs } from './merge-sync-service';
+import { ensureWorkerPoolAlive } from './worker-supervisor-service';
+import { captureQueueSnapshot, formatQueueSnapshot } from './queue-snapshot-service';
+import { loadProjectsConfig, type ProjectConfig } from '../../config';
+import type {
+  DispatcherStatus, DispatcherConfig, DispatcherStatusSnapshot,
+  CycleResult, CycleAction, QueueSnapshot,
+} from './dispatcher-types';
+
+// Module state
+let currentStatus: DispatcherStatus = 'stopped';
+let currentRunId: string | null = null;
+let currentProjectId: string | null = null;
+let currentConfig: DispatcherConfig | null = null;
+let startedAt: string | null = null;
+let heartbeatAt: string | null = null;
+let cycleCount = 0;
+let lastCycleDurationMs: number | null = null;
+let lastError: string | null = null;
+let loopTimer: ReturnType<typeof setTimeout> | null = null;
+let stopRequested = false;
+let pauseRequested = false;
+
+// Realtime subscribers
+const subscribers = new Set<(event: unknown) => void>();
+
+export function subscribeDispatcher(cb: (event: unknown) => void): () => void {
+  subscribers.add(cb);
+  return () => subscribers.delete(cb);
+}
+
+function broadcast(eventType: string, data: unknown) {
+  for (const cb of subscribers) {
+    try { cb({ type: eventType, data }); } catch { /* ignore */ }
+  }
+}
+
+function generateRunId(): string {
+  const ts = Date.now().toString(36);
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `d-${ts}-${rand}`;
+}
+
+export function getDispatcherStatus(): DispatcherStatusSnapshot {
+  return {
+    status: currentStatus,
+    runId: currentRunId,
+    projectId: currentProjectId,
+    startedAt,
+    heartbeatAt,
+    cycleCount,
+    lastCycleDurationMs,
+    lockHeld: getLockState().held,
+    lockOwner: getLockState().owner,
+    error: lastError || undefined,
+  };
+}
+
+export async function startDispatcher(config: DispatcherConfig): Promise<boolean> {
+  if (currentStatus === 'running' || currentStatus === 'paused') {
+    emitDispatcherEvent({
+      projectId: config.projectId,
+      level: 'warn',
+      category: 'lifecycle',
+      message: `Dispatcher already ${currentStatus}`,
+    });
+    return false;
+  }
+
+  // Acquire MySQL lock
+  const locked = await acquireLock(config.projectId);
+  if (!locked) {
+    lastError = 'Failed to acquire dispatcher lock — another instance may be running';
+    currentStatus = 'error';
+    broadcast('dispatcher:error', { message: lastError });
+    return false;
+  }
+
+  currentConfig = config;
+  currentProjectId = config.projectId;
+  currentRunId = generateRunId();
+  currentStatus = 'running';
+  startedAt = new Date().toISOString();
+  heartbeatAt = startedAt;
+  cycleCount = 0;
+  lastError = null;
+  stopRequested = false;
+  pauseRequested = false;
+
+  emitDispatcherEvent({
+    runId: currentRunId,
+    projectId: config.projectId,
+    level: 'event',
+    category: 'lifecycle',
+    message: `Dispatcher started (runId=${currentRunId}, interval=${config.intervalSeconds}s, dryRun=${config.dryRun})`,
+  });
+
+  broadcast('dispatcher:status', getDispatcherStatus());
+
+  // Start the loop
+  runLoop(config);
+
+  return true;
+}
+
+export async function stopDispatcher(): Promise<void> {
+  if (currentStatus === 'stopped') return;
+
+  stopRequested = true;
+
+  if (loopTimer) {
+    clearTimeout(loopTimer);
+    loopTimer = null;
+  }
+
+  const projectId = currentProjectId || 'unknown';
+
+  if (currentRunId) {
+    emitDispatcherEvent({
+      runId: currentRunId,
+      projectId,
+      level: 'event',
+      category: 'lifecycle',
+      message: 'Dispatcher stopping...',
+    });
+  }
+
+  await releaseLock(projectId);
+
+  currentStatus = 'stopped';
+  const prevRunId = currentRunId;
+  currentRunId = null;
+  startedAt = null;
+
+  emitDispatcherEvent({
+    runId: prevRunId || undefined,
+    projectId,
+    level: 'event',
+    category: 'lifecycle',
+    message: 'Dispatcher stopped',
+  });
+
+  broadcast('dispatcher:status', getDispatcherStatus());
+}
+
+export function pauseDispatcher(): void {
+  if (currentStatus !== 'running') return;
+  pauseRequested = true;
+  currentStatus = 'paused';
+
+  emitDispatcherEvent({
+    runId: currentRunId || undefined,
+    projectId: currentProjectId || 'unknown',
+    level: 'event',
+    category: 'lifecycle',
+    message: 'Dispatcher paused',
+  });
+
+  broadcast('dispatcher:status', getDispatcherStatus());
+}
+
+export function resumeDispatcher(): void {
+  if (currentStatus !== 'paused' || !currentConfig) return;
+  pauseRequested = false;
+  currentStatus = 'running';
+
+  emitDispatcherEvent({
+    runId: currentRunId || undefined,
+    projectId: currentProjectId || 'unknown',
+    level: 'event',
+    category: 'lifecycle',
+    message: 'Dispatcher resumed',
+  });
+
+  broadcast('dispatcher:status', getDispatcherStatus());
+
+  // Restart the loop
+  runLoop(currentConfig);
+}
+
+export async function runOnce(config: DispatcherConfig): Promise<CycleResult> {
+  const runId = generateRunId();
+  // runOnce does not update global dispatcher state (cycleCount, heartbeatAt, etc.)
+  const result = await executeCycle(config, runId, false);
+  return result;
+}
+
+async function runLoop(config: DispatcherConfig): Promise<void> {
+  if (stopRequested || pauseRequested) return;
+
+  const runId = currentRunId || generateRunId();
+
+  try {
+    await executeCycle(config, runId);
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : String(err);
+    emitDispatcherEvent({
+      runId,
+      projectId: config.projectId,
+      level: 'error',
+      category: 'error',
+      message: `Cycle error: ${lastError}`,
+    });
+    broadcast('dispatcher:error', { message: lastError });
+  }
+
+  // Schedule next cycle
+  if (!stopRequested && !pauseRequested && currentStatus === 'running') {
+    loopTimer = setTimeout(() => runLoop(config), config.intervalSeconds * 1000);
+  }
+}
+
+async function executeCycle(config: DispatcherConfig, runId: string, updateGlobals = true): Promise<CycleResult> {
+  const cycleStart = Date.now();
+  const cycleNum = updateGlobals ? ++cycleCount : cycleCount + 1;
+  const startedAtIso = new Date(cycleStart).toISOString();
+
+  if (updateGlobals) {
+    heartbeatAt = startedAtIso;
+  }
+  broadcast('dispatcher:cycle-start', { cycleNumber: cycleNum, runId });
+
+  const allActions: CycleAction[] = [];
+  const errors: string[] = [];
+
+  // Load project config
+  let projectConfig: ProjectConfig | undefined;
+  try {
+    const projects = loadProjectsConfig();
+    projectConfig = projects.find(p => p.project_id === config.projectId);
+  } catch { /* ignore */ }
+
+  const repo = projectConfig?.github_repo || '';
+  const projectName = projectConfig?.project_name || config.projectId;
+
+  // 1. Sync GitHub issues
+  try {
+    const { actions } = await syncGitHubIssuesToMySQL({
+      projectId: config.projectId,
+      projectName,
+      repo,
+      runId,
+      dryRun: config.dryRun,
+    });
+    allActions.push(...actions);
+  } catch (err) {
+    const msg = `GitHub sync error: ${err instanceof Error ? err.message : String(err)}`;
+    errors.push(msg);
+  }
+
+  // 2. Sync labels
+  try {
+    const { actions } = await syncLabelsToGitHub({
+      projectId: config.projectId,
+      repo,
+      runId,
+      dryRun: config.dryRun,
+    });
+    allActions.push(...actions);
+  } catch (err) {
+    const msg = `Label sync error: ${err instanceof Error ? err.message : String(err)}`;
+    errors.push(msg);
+  }
+
+  // 3. Recover expired claims
+  try {
+    const { actions } = await recoverExpiredClaims({
+      projectId: config.projectId,
+      repo,
+      runId,
+      dryRun: config.dryRun,
+    });
+    allActions.push(...actions);
+  } catch (err) {
+    const msg = `Claim recovery error: ${err instanceof Error ? err.message : String(err)}`;
+    errors.push(msg);
+  }
+
+  // 4. Process changes_requested
+  try {
+    const { actions } = await processChangesRequested({
+      projectId: config.projectId,
+      repo,
+      runId,
+      dryRun: config.dryRun,
+    });
+    allActions.push(...actions);
+  } catch (err) {
+    const msg = `Changes recovery error: ${err instanceof Error ? err.message : String(err)}`;
+    errors.push(msg);
+  }
+
+  // 5. Sync merged PRs
+  try {
+    const { actions } = await syncMergedPRs({
+      projectId: config.projectId,
+      repo,
+      runId,
+      dryRun: config.dryRun,
+    });
+    allActions.push(...actions);
+  } catch (err) {
+    const msg = `Merge sync error: ${err instanceof Error ? err.message : String(err)}`;
+    errors.push(msg);
+  }
+
+  // 6. Ensure worker pool (only if not dry-run)
+  if (!config.dryRun) {
+    try {
+      const { actions } = await ensureWorkerPoolAlive({
+        projectId: config.projectId,
+        maxDevWorkers: config.maxDevWorkers,
+        maxReviewWorkers: config.maxReviewWorkers,
+        runId,
+        dryRun: config.dryRun,
+      });
+      allActions.push(...actions);
+    } catch (err) {
+      const msg = `Worker supervisor error: ${err instanceof Error ? err.message : String(err)}`;
+      errors.push(msg);
+    }
+  }
+
+  // 7. Capture queue snapshot
+  const queueSnapshot = await captureQueueSnapshot(config.projectId, runId);
+
+  // Broadcast queue snapshot
+  broadcast('dispatcher:queue', queueSnapshot);
+
+  // 8. Log cycle summary
+  const durationMs = Date.now() - cycleStart;
+  if (updateGlobals) {
+    lastCycleDurationMs = durationMs;
+  }
+
+  const summary = formatQueueSnapshot(queueSnapshot);
+  emitDispatcherEvent({
+    runId,
+    projectId: config.projectId,
+    level: 'event',
+    category: 'queue',
+    message: `[cycle ${cycleNum}] ${summary} | actions=${allActions.length} errors=${errors.length} duration=${durationMs}ms`,
+    payload: { queueSnapshot, actionCount: allActions.length, errorCount: errors.length },
+  });
+
+  // Broadcast cycle end
+  const result: CycleResult = {
+    cycleNumber: cycleNum,
+    startedAt: startedAtIso,
+    finishedAt: new Date().toISOString(),
+    durationMs,
+    actions: allActions,
+    errors,
+    queueSnapshot,
+  };
+
+  broadcast('dispatcher:cycle-end', result);
+
+  // Log errors
+  for (const err of errors) {
+    emitDispatcherEvent({
+      runId,
+      projectId: config.projectId,
+      level: 'error',
+      category: 'error',
+      message: err,
+    });
+  }
+
+  return result;
+}
+
+export function getDispatcherConfig(): DispatcherConfig | null {
+  return currentConfig ? { ...currentConfig } : null;
+}

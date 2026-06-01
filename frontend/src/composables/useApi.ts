@@ -57,6 +57,27 @@ export function useApi() {
 
     getSettingsStatus: () => request('/settings/status'),
 
+    // Dispatcher
+    getDispatcherStatus: () => request('/dispatcher/status'),
+    startDispatcher: (projectId: string, options?: { interval_seconds?: number; dry_run?: boolean }) =>
+      request('/dispatcher/start', { method: 'POST', body: JSON.stringify({ project_id: projectId, ...options }) }),
+    stopDispatcher: () => request('/dispatcher/stop', { method: 'POST' }),
+    pauseDispatcher: () => request('/dispatcher/pause', { method: 'POST' }),
+    resumeDispatcher: () => request('/dispatcher/resume', { method: 'POST' }),
+    runOnceDispatcher: (projectId: string, dryRun = true) =>
+      request('/dispatcher/run-once', { method: 'POST', body: JSON.stringify({ project_id: projectId, dry_run: dryRun }) }),
+    getDispatcherEvents: (params?: { project_id?: string; level?: string; category?: string; limit?: number }) => {
+      const qs = new URLSearchParams();
+      if (params?.project_id) qs.set('project_id', params.project_id);
+      if (params?.level) qs.set('level', params.level);
+      if (params?.category) qs.set('category', params.category);
+      if (params?.limit) qs.set('limit', String(params.limit));
+      return request(`/dispatcher/events?${qs.toString()}`);
+    },
+    getDispatcherConfig: () => request('/dispatcher/config'),
+    getDispatcherQueue: (projectId?: string) =>
+      request(`/dispatcher/queue?${new URLSearchParams({ project_id: projectId || 'ZTSB' }).toString()}`),
+
     health: () => fetch('/api/health').then(r => r.json()),
   };
 }

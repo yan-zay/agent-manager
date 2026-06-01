@@ -4,9 +4,9 @@ import { Server, Socket } from 'socket.io';
 import { getDefaultProjectId } from '../config';
 import { tailLogFile, parseLogLine, resolveLogPath } from '../services/log-stream-service';
 import { getAllWorkers } from '../services/worker-service';
-import { checkDispatcherRunning } from '../services/heartbeat-service';
 import { getIssuesByState, IssueRow } from '../services/issue-service';
 import { getRecentEvents } from '../services/issue-log-service';
+import { subscribeDispatcher, setBroadcastCallback, getDispatcherStatus } from '../services/dispatcher/dispatcher-service';
 
 interface LogSubscription {
   socketId: string;
@@ -29,12 +29,16 @@ async function loadDashboardSnapshot(projectId: string) {
     getAllWorkers(),
   ]);
 
+  const dispatcherStatus = getDispatcherStatus();
+  const dispatcherRunning = dispatcherStatus.status === 'running' || dispatcherStatus.status === 'paused';
+
   return {
     projectId,
     states,
     events,
     workers,
-    dispatcherRunning: checkDispatcherRunning(),
+    dispatcherRunning,
+    dispatcherStatus: dispatcherStatus.status,
   };
 }
 
@@ -46,6 +50,7 @@ async function emitDashboardSnapshot(target: EmitTarget, projectId: string) {
     states: snapshot.states,
     workers: snapshot.workers,
     dispatcherRunning: snapshot.dispatcherRunning,
+    dispatcherStatus: snapshot.dispatcherStatus,
   });
 
   target.emit('dashboard:events', {
@@ -77,10 +82,14 @@ export async function publishWorkersChanged(projectId?: string): Promise<void> {
   if (!ioServer) return;
 
   const workers = await getAllWorkers();
+  const dispatcherStatus = getDispatcherStatus();
+  const dispatcherRunning = dispatcherStatus.status === 'running' || dispatcherStatus.status === 'paused';
+
   ioServer.emit('worker:changed', {
     projectId,
     workers,
-    dispatcherRunning: checkDispatcherRunning(),
+    dispatcherRunning,
+    dispatcherStatus: dispatcherStatus.status,
   });
 
   const projects = new Set(dashboardSubscriptions.keys());
@@ -210,6 +219,50 @@ export function setupWebSocket(httpServer: HttpServer): Server {
         }
       }
     });
+
+    // Dispatcher events — client subscribes to get realtime dispatcher updates
+    socket.on('dispatcher:subscribe', async () => {
+      try {
+        socket.join('dispatcher');
+        // Send current status immediately
+        const { getDispatcherStatus, getRecentEvents: getDispEvents } = await import('../services/dispatcher/dispatcher-service');
+        socket.emit('dispatcher:status', getDispatcherStatus());
+        socket.emit('dispatcher:events', getDispEvents({ limit: 50 }));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        socket.emit('dispatcher:error', { message });
+      }
+    });
+
+    socket.on('dispatcher:unsubscribe', () => {
+      socket.leave('dispatcher');
+    });
+  });
+
+  // Subscribe to dispatcher lifecycle events and broadcast to dispatcher room only
+  subscribeDispatcher((event: unknown) => {
+    const e = event as { type: string; data: unknown };
+    const dispatcherRoom = ioServer?.to('dispatcher');
+    if (!dispatcherRoom) return;
+
+    if (e.type === 'dispatcher:status') {
+      dispatcherRoom.emit('dispatcher:status', e.data);
+    } else if (e.type === 'dispatcher:event') {
+      dispatcherRoom.emit('dispatcher:event', e.data);
+    } else if (e.type === 'dispatcher:queue') {
+      dispatcherRoom.emit('dispatcher:queue', e.data);
+    } else if (e.type === 'dispatcher:error') {
+      dispatcherRoom.emit('dispatcher:error', e.data);
+    } else if (e.type === 'dispatcher:cycle-start') {
+      dispatcherRoom.emit('dispatcher:cycle-start', e.data);
+    } else if (e.type === 'dispatcher:cycle-end') {
+      dispatcherRoom.emit('dispatcher:cycle-end', e.data);
+    }
+  });
+
+  // Set broadcast callback for dispatcher events emitted via emitDispatcherEvent
+  setBroadcastCallback((event) => {
+    ioServer?.to('dispatcher').emit('dispatcher:event', event);
   });
 
   return io;
