@@ -14,6 +14,7 @@ export {
 export {
   getRecentEvents,
   getEventsFromDb,
+  getEventsByRunId,
   clearRingBuffer,
   emitDispatcherEvent,
   setBroadcastCallback,

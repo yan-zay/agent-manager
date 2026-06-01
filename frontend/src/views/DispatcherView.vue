@@ -2,9 +2,14 @@
   <div class="dispatcher-view">
     <div class="page-header">
       <h1>Dispatcher</h1>
-      <n-tag :type="statusTagType" size="large">
-        {{ statusLabel }}
-      </n-tag>
+      <n-space align="center">
+        <n-button @click="$router.push('/dispatcher/runs')">
+          运行历史
+        </n-button>
+        <n-tag :type="statusTagType" size="large">
+          {{ statusLabel }}
+        </n-tag>
+      </n-space>
     </div>
 
     <!-- Status Bar -->

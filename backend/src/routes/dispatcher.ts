@@ -13,12 +13,14 @@ import {
   getDispatcherConfig,
   getRecentEvents,
   getEventsFromDb,
+  getEventsByRunId,
   captureQueueSnapshot,
   getRuns,
   getRun,
   getRunCycles,
   getGitHubApiStats,
 } from '../services/dispatcher/dispatcher-service';
+import { resetStats } from '../services/dispatcher/github-api-monitor';
 import type { DispatcherConfig, DispatcherEventLevel, DispatcherEventCategory } from '../services/dispatcher/dispatcher-types';
 
 export const dispatcherRouter = Router();
@@ -177,11 +179,12 @@ dispatcherRouter.get('/queue', async (req, res, next) => {
 // GET /api/v1/dispatcher/runs
 dispatcherRouter.get('/runs', async (req, res, next) => {
   try {
-    const { project_id, limit, offset } = req.query;
+    const { project_id, status, limit, offset } = req.query;
     const result = await getRuns(
       project_id as string | undefined,
       limit ? parsePositiveInt(limit, { name: 'limit', defaultValue: 50, max: 200 }) : 50,
-      offset != null ? parseNonNegativeInt(offset, { name: 'offset', defaultValue: 0 }) : 0
+      offset != null ? parseNonNegativeInt(offset, { name: 'offset', defaultValue: 0 }) : 0,
+      status as string | undefined
     );
     res.json(success(result));
   } catch (err) {
@@ -221,4 +224,33 @@ dispatcherRouter.get('/runs/:runId/cycles', async (req, res, next) => {
 // GET /api/v1/dispatcher/github-stats
 dispatcherRouter.get('/github-stats', (_req, res) => {
   res.json(success(getGitHubApiStats()));
+});
+
+// POST /api/v1/dispatcher/github-stats/reset
+dispatcherRouter.post('/github-stats/reset', (_req, res) => {
+  resetStats();
+  res.json(success(getGitHubApiStats()));
+});
+
+// GET /api/v1/dispatcher/runs/:runId/events
+dispatcherRouter.get('/runs/:runId/events', async (req, res, next) => {
+  try {
+    const { runId } = req.params;
+    const run = await getRun(runId);
+    if (!run) {
+      throw new HttpError(404, 'Run not found');
+    }
+
+    const { level, category, limit, offset } = req.query;
+    const result = await getEventsByRunId(runId, {
+      level: level as DispatcherEventLevel | undefined,
+      category: category as DispatcherEventCategory | undefined,
+      limit: limit ? parsePositiveInt(limit, { name: 'limit', defaultValue: 50, max: 200 }) : 50,
+      offset: offset != null ? parseNonNegativeInt(offset, { name: 'offset', defaultValue: 0 }) : 0,
+    });
+
+    res.json(success(result));
+  } catch (err) {
+    next(err);
+  }
 });

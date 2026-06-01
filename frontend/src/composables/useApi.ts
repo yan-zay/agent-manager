@@ -78,6 +78,28 @@ export function useApi() {
     getDispatcherQueue: (projectId?: string) =>
       request(`/dispatcher/queue?${new URLSearchParams({ project_id: projectId || 'ZTSB' }).toString()}`),
 
+    getDispatcherRuns: (params?: { project_id?: string; status?: string; limit?: number; offset?: number }) => {
+      const qs = new URLSearchParams();
+      if (params?.project_id) qs.set('project_id', params.project_id);
+      if (params?.status) qs.set('status', params.status);
+      if (params?.limit) qs.set('limit', String(params.limit));
+      if (params?.offset != null) qs.set('offset', String(params.offset));
+      return request(`/dispatcher/runs?${qs.toString()}`);
+    },
+    getDispatcherRun: (runId: string) => request(`/dispatcher/runs/${runId}`),
+    getDispatcherRunCycles: (runId: string) => request(`/dispatcher/runs/${runId}/cycles`),
+    getDispatcherRunEvents: (runId: string, params?: { level?: string; category?: string; limit?: number; offset?: number }) => {
+      const qs = new URLSearchParams();
+      if (params?.level) qs.set('level', params.level);
+      if (params?.category) qs.set('category', params.category);
+      if (params?.limit) qs.set('limit', String(params.limit));
+      if (params?.offset != null) qs.set('offset', String(params.offset));
+      return request(`/dispatcher/runs/${runId}/events?${qs.toString()}`);
+    },
+
+    getGitHubStats: () => request('/dispatcher/github-stats'),
+    resetGitHubStats: () => request('/dispatcher/github-stats/reset', { method: 'POST' }),
+
     health: () => fetch('/api/health').then(r => r.json()),
   };
 }

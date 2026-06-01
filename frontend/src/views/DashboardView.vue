@@ -72,6 +72,74 @@
           </n-space>
         </n-space>
       </n-card>
+
+      <!-- Run History & GitHub Stats Summary -->
+      <n-grid cols="1 m:2" responsive="screen" x-gap="16" style="margin-top: 16px;">
+        <n-grid-item>
+          <n-card title="Last Run" size="small">
+            <template #header-extra>
+              <n-button text type="primary" size="small" @click="$router.push('/dispatcher/runs')">All Runs →</n-button>
+            </template>
+            <template v-if="lastRun">
+              <n-descriptions bordered :column="2" size="small">
+                <n-descriptions-item label="Status">
+                  <n-tag :type="lastRun.status === 'running' ? 'success' : lastRun.status === 'failed' ? 'error' : 'default'" size="small">
+                    {{ lastRun.status }}
+                  </n-tag>
+                </n-descriptions-item>
+                <n-descriptions-item label="Project">
+                  <n-tag size="small">{{ lastRun.project_id }}</n-tag>
+                </n-descriptions-item>
+                <n-descriptions-item label="Started">
+                  {{ formatDispatcherTime(lastRun.started_at) }}
+                </n-descriptions-item>
+                <n-descriptions-item label="Duration">
+                  {{ formatRunDuration(lastRun.duration_ms) }}
+                </n-descriptions-item>
+                <n-descriptions-item label="Cycles">
+                  {{ lastRun.cycle_count }}
+                </n-descriptions-item>
+                <n-descriptions-item label="Actions / Errors">
+                  {{ lastRun.action_count }} / {{ lastRun.error_count }}
+                </n-descriptions-item>
+              </n-descriptions>
+            </template>
+            <template v-else>
+              <n-text depth="3">No runs recorded yet</n-text>
+            </template>
+          </n-card>
+        </n-grid-item>
+        <n-grid-item>
+          <n-card title="GitHub API Stats" size="small">
+            <template v-if="githubStats">
+              <n-descriptions bordered :column="2" size="small">
+                <n-descriptions-item label="Total Calls">
+                  {{ githubStats.totalCalls }}
+                </n-descriptions-item>
+                <n-descriptions-item label="Errors">
+                  <n-tag :type="githubStats.errorCalls > 0 ? 'error' : 'default'" size="small">
+                    {{ githubStats.errorCalls }}
+                  </n-tag>
+                </n-descriptions-item>
+                <n-descriptions-item label="Rate Limit Remaining">
+                  <n-tag :type="githubStats.rateLimit && githubStats.rateLimit.remaining < 100 ? 'warning' : 'success'" size="small">
+                    {{ githubStats.rateLimit ? githubStats.rateLimit.remaining : '—' }}
+                  </n-tag>
+                  <n-text v-if="githubStats.rateLimit" depth="3" style="font-size: 11px; margin-left: 4px;">
+                    / {{ githubStats.rateLimit.limit }}
+                  </n-text>
+                </n-descriptions-item>
+                <n-descriptions-item label="Last Call">
+                  {{ githubStats.lastCallAt ? formatDispatcherTime(githubStats.lastCallAt) : '—' }}
+                </n-descriptions-item>
+              </n-descriptions>
+            </template>
+            <template v-else>
+              <n-text depth="3">No API calls recorded</n-text>
+            </template>
+          </n-card>
+        </n-grid-item>
+      </n-grid>
     </template>
   </n-spin>
 </template>
@@ -103,14 +171,43 @@ interface DispatcherEvent {
   createdAt: string;
 }
 
+interface RunRecord {
+  run_id: string;
+  project_id: string;
+  status: 'running' | 'stopped' | 'failed';
+  started_at: string;
+  duration_ms: number | null;
+  cycle_count: number;
+  action_count: number;
+  error_count: number;
+}
+
+interface GitHubApiStats {
+  totalCalls: number;
+  errorCalls: number;
+  rateLimit: { limit: number; remaining: number } | null;
+  lastCallAt: string | null;
+}
+
 const dispatcherStatus = ref<DispatcherStatusSnapshot>({ status: 'stopped', runId: null, cycleCount: 0 });
 const queueSnapshot = ref<Record<string, number> | null>(null);
 const recentDispatcherEvents = ref<DispatcherEvent[]>([]);
+const lastRun = ref<RunRecord | null>(null);
+const githubStats = ref<GitHubApiStats | null>(null);
 
 function formatDispatcherTime(iso: string): string {
   try {
     return new Date(iso).toLocaleTimeString('zh-CN', { hour12: false });
   } catch { return iso; }
+}
+
+function formatRunDuration(ms: number | null): string {
+  if (ms == null) return '—';
+  if (ms < 1000) return `${ms}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(ms / 60000);
+  const seconds = Math.floor((ms % 60000) / 1000);
+  return `${minutes}m ${seconds}s`;
 }
 
 function onProjectChange(projectId: string) {
@@ -120,10 +217,12 @@ function onProjectChange(projectId: string) {
 
 async function loadDispatcherInfo() {
   try {
-    const [statusRes, eventsRes, queueRes] = await Promise.all([
+    const [statusRes, eventsRes, queueRes, runsRes, statsRes] = await Promise.all([
       api.getDispatcherStatus(),
       api.getDispatcherEvents({ limit: 5 }),
       api.getDispatcherQueue(projectsStore.currentProjectId || 'ZTSB'),
+      api.getDispatcherRuns({ limit: 1 }),
+      api.getGitHubStats(),
     ]);
     if (statusRes.success && statusRes.data) {
       dispatcherStatus.value = statusRes.data as DispatcherStatusSnapshot;
@@ -133,6 +232,13 @@ async function loadDispatcherInfo() {
     }
     if (queueRes.success && queueRes.data) {
       queueSnapshot.value = (queueRes.data as { states: Record<string, number> }).states;
+    }
+    if (runsRes.success && runsRes.data) {
+      const runsData = runsRes.data as { runs: RunRecord[]; total: number };
+      lastRun.value = runsData.runs.length > 0 ? runsData.runs[0] : null;
+    }
+    if (statsRes.success && statsRes.data) {
+      githubStats.value = statsRes.data as GitHubApiStats;
     }
   } catch { /* ignore */ }
 }

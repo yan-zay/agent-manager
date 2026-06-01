@@ -119,15 +119,22 @@ export async function recordCycle(params: CycleRecordParams): Promise<void> {
 export async function getRuns(
   projectId?: string,
   limit = 50,
-  offset = 0
+  offset = 0,
+  status?: string
 ): Promise<{ runs: DispatcherRunRecord[]; total: number }> {
-  let whereClause = '';
+  const conditions: string[] = [];
   const params: unknown[] = [];
 
   if (projectId) {
-    whereClause = 'WHERE project_id = ?';
+    conditions.push('project_id = ?');
     params.push(projectId);
   }
+  if (status) {
+    conditions.push('status = ?');
+    params.push(status);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
   const countResult = await queryOne<{ cnt: number }>(
     `SELECT COUNT(*) as cnt FROM dispatcher_runs ${whereClause}`,

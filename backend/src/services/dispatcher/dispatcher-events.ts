@@ -1,6 +1,6 @@
 // Dispatcher event bus — ring buffer + DB persistence + Socket.IO broadcast
 
-import { execute, query } from '../../db';
+import { execute, query, queryOne } from '../../db';
 import type { DispatcherEvent, DispatcherEventLevel, DispatcherEventCategory } from './dispatcher-types';
 
 const RING_BUFFER_MAX = 2000;
@@ -182,6 +182,67 @@ export async function getEventsFromDb(opts: {
     }));
   } catch {
     return [];
+  }
+}
+
+/**
+ * 获取指定 run 的事件列表（分页）
+ */
+export async function getEventsByRunId(
+  runId: string,
+  opts: {
+    level?: DispatcherEventLevel;
+    category?: DispatcherEventCategory;
+    limit?: number;
+    offset?: number;
+  } = {}
+): Promise<{ events: DispatcherEvent[]; total: number }> {
+  const conditions: string[] = ['run_id = ?'];
+  const params: unknown[] = [runId];
+
+  if (opts.category) {
+    conditions.push('category = ?');
+    params.push(opts.category);
+  }
+  if (opts.level) {
+    const levels = levelsAbove(opts.level);
+    conditions.push(`level IN (${levels.map(() => '?').join(',')})`);
+    params.push(...levels);
+  }
+
+  const where = `WHERE ${conditions.join(' AND ')}`;
+  const limit = Math.min(opts.limit || 50, 200);
+  const offset = opts.offset || 0;
+
+  try {
+    const countResult = await queryOne<{ cnt: number }>(
+      `SELECT COUNT(*) as cnt FROM dispatcher_events ${where}`,
+      params
+    );
+    const total = countResult?.cnt || 0;
+
+    const rows = await query<DbDispatcherEvent>(
+      `SELECT id, run_id AS runId, project_id AS projectId, level, category, message,
+              payload_json AS payloadJson, created_at AS createdAt
+       FROM dispatcher_events ${where}
+       ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, offset]
+    );
+
+    const events = rows.map(r => ({
+      id: r.id,
+      runId: r.runId || undefined,
+      projectId: r.projectId,
+      level: r.level,
+      category: r.category,
+      message: r.message,
+      payload: r.payloadJson ? JSON.parse(r.payloadJson) : undefined,
+      createdAt: r.createdAt,
+    }));
+
+    return { events, total };
+  } catch {
+    return { events: [], total: 0 };
   }
 }
 

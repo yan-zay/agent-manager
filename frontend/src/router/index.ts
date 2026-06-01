@@ -50,6 +50,17 @@ const router = createRouter({
       component: () => import('../views/DispatcherView.vue'),
     },
     {
+      path: '/dispatcher/runs',
+      name: 'dispatcher-runs',
+      component: () => import('../views/DispatcherRunsView.vue'),
+    },
+    {
+      path: '/dispatcher/runs/:runId',
+      name: 'dispatcher-run-detail',
+      component: () => import('../views/DispatcherRunDetailView.vue'),
+      props: true,
+    },
+    {
       path: '/settings',
       name: 'settings',
       component: () => import('../views/SettingsView.vue'),
