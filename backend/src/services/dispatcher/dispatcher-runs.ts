@@ -33,9 +33,9 @@ export interface CycleRecordParams {
 export async function recordRunStart(params: RunStartParams): Promise<void> {
   const now = new Date().toISOString().slice(0, 23).replace('T', ' ');
   await execute(
-    `INSERT INTO dispatcher_runs (run_id, project_id, status, started_at)
-     VALUES (?, ?, 'running', ?)`,
-    [params.runId, params.projectId, now]
+    `INSERT INTO dispatcher_runs (run_id, project_id, status, started_at, created_at)
+     VALUES (?, ?, 'running', ?, ?)`,
+    [params.runId, params.projectId, now, now]
   );
 }
 

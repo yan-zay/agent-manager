@@ -39,7 +39,7 @@ Health: `http://localhost:3001/api/health`
 
 - **Backend**: Node.js + Express + TypeScript + Socket.IO + MySQL
 - **Frontend**: Vue 3 + Vite + Naive UI + Pinia + Vue Router
-- **Database**: MySQL `ai_factory` (issues, issues_log, dispatcher_events)
+- **Database**: MySQL `ai_factory` (issues, issues_log, dispatcher_events, dispatcher_runs, dispatcher_cycles)
 
 ## Features
 

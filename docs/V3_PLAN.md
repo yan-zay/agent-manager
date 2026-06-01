@@ -40,7 +40,8 @@
 
 - [x] 显示 rate limit、剩余额度、reset 时间
 - [x] 记录 401/403/404/410/5xx 分类统计
-- [x] 对 GitHub 调用加退避和失败策略
+- [x] githubFetchWithRetry 已加退避（1s/2s/3s）
+- [ ] 部分服务（merge-sync、github-service）仍直接调用 fetch，未纳入监控
 
 ### 验收标准
 
@@ -50,7 +51,7 @@
 - [x] 每个 cycle 自动记录明细
 - [x] GitHub API 错误有统计和告警
 
-### 前端（待 V3-2 实现）
+### 前端（待实现）
 
 - [ ] `/dispatcher/runs` 页面：运行历史列表
 - [ ] `/dispatcher/runs/:runId` 页面：单次运行详情

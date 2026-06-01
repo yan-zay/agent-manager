@@ -22,6 +22,7 @@ export function initDb(config: AppConfig['mysql']): Pool {
     connectionLimit: 5,
     queueLimit: 0,
     charset: 'utf8mb4',
+    timezone: '+00:00',
   });
   return pool;
 }

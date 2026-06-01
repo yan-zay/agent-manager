@@ -134,23 +134,27 @@ dispatcherRouter.post('/run-once', async (req, res, next) => {
 });
 
 // GET /api/v1/dispatcher/events
-dispatcherRouter.get('/events', async (req, res) => {
-  const { project_id, level, category, limit } = req.query;
+dispatcherRouter.get('/events', async (req, res, next) => {
+  try {
+    const { project_id, level, category, limit } = req.query;
 
-  const opts = {
-    projectId: project_id as string | undefined,
-    level: level as DispatcherEventLevel | undefined,
-    category: category as DispatcherEventCategory | undefined,
-    limit: limit ? parsePositiveInt(limit, { name: 'limit', defaultValue: 100, max: 500 }) : 100,
-  };
+    const opts = {
+      projectId: project_id as string | undefined,
+      level: level as DispatcherEventLevel | undefined,
+      category: category as DispatcherEventCategory | undefined,
+      limit: limit ? parsePositiveInt(limit, { name: 'limit', defaultValue: 100, max: 500 }) : 100,
+    };
 
-  // Try DB first, fall back to ring buffer
-  let events = await getEventsFromDb(opts);
-  if (events.length === 0) {
-    events = getRecentEvents(opts);
+    // Try DB first, fall back to ring buffer
+    let events = await getEventsFromDb(opts);
+    if (events.length === 0) {
+      events = getRecentEvents(opts);
+    }
+
+    res.json(success(events));
+  } catch (err) {
+    next(err);
   }
-
-  res.json(success(events));
 });
 
 // GET /api/v1/dispatcher/config
@@ -203,6 +207,10 @@ dispatcherRouter.get('/runs/:runId', async (req, res, next) => {
 dispatcherRouter.get('/runs/:runId/cycles', async (req, res, next) => {
   try {
     const { runId } = req.params;
+    const run = await getRun(runId);
+    if (!run) {
+      throw new HttpError(404, 'Run not found');
+    }
     const cycles = await getRunCycles(runId);
     res.json(success(cycles));
   } catch (err) {

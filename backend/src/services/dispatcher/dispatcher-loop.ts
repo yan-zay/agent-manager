@@ -252,12 +252,22 @@ async function runLoop(config: DispatcherConfig): Promise<void> {
     });
     broadcast('dispatcher:error', { message: lastError });
 
-    // Record run failure
+    // Record run failure and stop the dispatcher
+    stopRequested = true;
+    currentStatus = 'error';
     if (currentRunId) {
       try {
         await recordRunFailure(currentRunId, lastError);
       } catch { /* ignore */ }
     }
+
+    // Release lock
+    try {
+      await releaseLock(config.projectId);
+    } catch { /* ignore */ }
+
+    broadcast('dispatcher:status', getDispatcherStatus());
+    return;
   }
 
   // Schedule next cycle
@@ -412,27 +422,29 @@ async function executeCycle(config: DispatcherConfig, runId: string, updateGloba
 
   broadcast('dispatcher:cycle-end', result);
 
-  // Record cycle in database
-  try {
-    await recordCycle({
-      runId,
-      cycleIndex: cycleNum,
-      startedAt: startedAtIso,
-      durationMs,
-      actionsTaken: allActions.length,
-      errors: errors.length,
-      queueSnapshot,
-      errorDetails: errors.length > 0 ? errors : undefined,
-    });
-  } catch (err) {
-    // Non-fatal: log but continue
-    emitDispatcherEvent({
-      runId,
-      projectId: config.projectId,
-      level: 'warn',
-      category: 'lifecycle',
-      message: `Failed to record cycle: ${err instanceof Error ? err.message : String(err)}`,
-    });
+  // Record cycle in database (only for real dispatcher runs, not runOnce)
+  if (updateGlobals) {
+    try {
+      await recordCycle({
+        runId,
+        cycleIndex: cycleNum,
+        startedAt: startedAtIso,
+        durationMs,
+        actionsTaken: allActions.length,
+        errors: errors.length,
+        queueSnapshot,
+        errorDetails: errors.length > 0 ? errors : undefined,
+      });
+    } catch (err) {
+      // Non-fatal: log but continue
+      emitDispatcherEvent({
+        runId,
+        projectId: config.projectId,
+        level: 'warn',
+        category: 'lifecycle',
+        message: `Failed to record cycle: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
   }
 
   // Update run stats
