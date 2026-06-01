@@ -294,7 +294,8 @@ async function handleResolve(id: number) {
   }
 }
 
-function onProjectChange() {
+function onProjectChange(value: string) {
+  projectsStore.setCurrentProjectId(value);
   page.value = 1;
   loadAlerts();
 }

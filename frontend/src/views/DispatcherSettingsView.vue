@@ -101,6 +101,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
 import { useApi } from '../composables/useApi';
+import { useProjectsStore } from '../stores/projects';
 
 interface ProjectConfig {
   dispatcher: {
@@ -155,7 +156,8 @@ function createDefaultConfig(): ProjectConfig {
 }
 
 const api = useApi();
-const PROJECT_ID = 'ZTSB';
+const projectsStore = useProjectsStore();
+const PROJECT_ID = projectsStore.currentProjectId || 'ZTSB';
 
 const loading = ref(false);
 const saving = ref(false);
@@ -206,7 +208,7 @@ async function handleValidate() {
   validationErrors.value = [];
   pageError.value = null;
   try {
-    const res = await api.validateProjectConfig(config);
+    const res = await api.validateProjectConfig(PROJECT_ID, config);
     if (res.success && res.data) {
       const result = res.data as { valid: boolean; errors: string[] };
       if (result.valid) {
@@ -244,6 +246,7 @@ async function handleSave() {
 }
 
 async function handleReset() {
+  if (!window.confirm('Are you sure you want to reset all config to defaults? This cannot be undone.')) return;
   resetting.value = true;
   pageError.value = null;
   saveSuccess.value = false;

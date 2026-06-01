@@ -48,7 +48,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, h } from 'vue';
 import { useRouter } from 'vue-router';
-import { NButton, NTag } from 'naive-ui';
+import { NButton, NTag, NText } from 'naive-ui';
 import type { DataTableColumns } from 'naive-ui';
 import dayjs from 'dayjs';
 import { useApi } from '../composables/useApi';
@@ -75,6 +75,7 @@ const api = useApi();
 const runs = ref<RunRecord[]>([]);
 const total = ref(0);
 const loading = ref(false);
+const pageError = ref<string | null>(null);
 const statusFilter = ref<string | null>(null);
 const currentPage = ref(1);
 const pageSize = 20;
@@ -110,7 +111,7 @@ const columns: DataTableColumns<RunRecord> = [
     title: 'Run ID',
     key: 'run_id',
     width: 180,
-    render: (row) => h('n-text', { code: true, style: 'font-size: 11px;' }, row.run_id.slice(0, 12) + '...'),
+    render: (row) => h(NText, { code: true, style: 'font-size: 11px;' }, () => row.run_id.slice(0, 12) + '...'),
   },
   {
     title: 'Project',
@@ -195,6 +196,7 @@ function onPageChange(page: number) {
 
 async function loadRuns() {
   loading.value = true;
+  pageError.value = null;
   try {
     const res = await api.getDispatcherRuns({
       status: statusFilter.value || undefined,
@@ -205,9 +207,11 @@ async function loadRuns() {
       const data = res.data as { runs: RunRecord[]; total: number };
       runs.value = data.runs;
       total.value = data.total;
+    } else {
+      pageError.value = res.error || 'Failed to load runs';
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    pageError.value = err instanceof Error ? err.message : 'Failed to load runs';
   } finally {
     loading.value = false;
   }

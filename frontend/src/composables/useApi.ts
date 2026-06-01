@@ -29,7 +29,7 @@ export function useApi() {
 
     getIssues: (params: Record<string, string | number>) => {
       const qs = new URLSearchParams();
-      Object.entries(params).forEach(([k, v]) => { if (v) qs.set(k, String(v)); });
+      Object.entries(params).forEach(([k, v]) => { if (v != null && v !== '') qs.set(k, String(v)); });
       return request(`/issues?${qs.toString()}`);
     },
     getIssue: (id: number) => request(`/issues/${id}`),
@@ -105,8 +105,8 @@ export function useApi() {
     getEffectiveProjectConfig: (projectId: string) => request(`/projects/${projectId}/config/effective`),
     updateProjectConfig: (projectId: string, config: unknown) =>
       request(`/projects/${projectId}/config`, { method: 'PUT', body: JSON.stringify(config) }),
-    validateProjectConfig: (config: unknown) =>
-      request(`/projects/ZTSB/config/validate`, { method: 'POST', body: JSON.stringify(config) }),
+    validateProjectConfig: (projectId: string, config: unknown) =>
+      request(`/projects/${projectId}/config/validate`, { method: 'POST', body: JSON.stringify(config) }),
     resetProjectConfig: (projectId: string) =>
       request(`/projects/${projectId}/config/reset`, { method: 'POST' }),
 

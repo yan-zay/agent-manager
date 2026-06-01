@@ -110,16 +110,21 @@
       </template>
 
       <template v-else-if="!loading">
-        <n-empty description="Run not found" style="margin-top: 60px;" />
+        <n-empty :description="pageError || 'Run not found'" style="margin-top: 60px;" />
       </template>
     </n-spin>
+
+    <!-- JSON Modal -->
+    <n-modal v-model:show="showJsonModal" preset="card" :title="modalTitle" style="max-width: 700px;">
+      <n-code :code="modalJson" language="json" />
+    </n-modal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, h } from 'vue';
+import { ref, onMounted, watch, h } from 'vue';
 import { useRoute } from 'vue-router';
-import { NTag, NButton } from 'naive-ui';
+import { NTag, NButton, NModal, NCard, NCode } from 'naive-ui';
 import type { DataTableColumns } from 'naive-ui';
 import dayjs from 'dayjs';
 import { useApi } from '../composables/useApi';
@@ -173,9 +178,15 @@ const eventsTotal = ref(0);
 const loading = ref(false);
 const cyclesLoading = ref(false);
 const eventsLoading = ref(false);
+const pageError = ref<string | null>(null);
 const eventLevelFilter = ref<string | null>(null);
 const eventsPage = ref(1);
 const eventsPageSize = 30;
+
+// Modal state for JSON viewing
+const showJsonModal = ref(false);
+const modalTitle = ref('');
+const modalJson = ref('');
 
 const levelOptions = [
   { label: 'Debug', value: 'debug' },
@@ -189,6 +200,12 @@ function getStatusTagType(status: string): 'success' | 'error' | 'default' {
   if (status === 'running') return 'success';
   if (status === 'failed') return 'error';
   return 'default';
+}
+
+function showJson(title: string, data: unknown) {
+  modalTitle.value = title;
+  modalJson.value = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+  showJsonModal.value = true;
 }
 
 function getLevelTagType(level: string): 'error' | 'warning' | 'success' | 'info' | 'default' {
@@ -254,7 +271,7 @@ const cycleColumns: DataTableColumns<CycleRecord> = [
     key: 'queue_snapshot',
     width: 120,
     render: (row) => row.queue_snapshot
-      ? h(NButton, { size: 'tiny', text: true, type: 'info' }, () => 'View')
+      ? h(NButton, { size: 'tiny', text: true, type: 'info', onClick: () => showJson('Queue Snapshot', row.queue_snapshot) }, () => 'View')
       : h('span', { style: 'color: #999;' }, '—'),
   },
   {
@@ -262,7 +279,7 @@ const cycleColumns: DataTableColumns<CycleRecord> = [
     key: 'error_details',
     width: 120,
     render: (row) => row.error_details
-      ? h(NButton, { size: 'tiny', text: true, type: 'error' }, () => 'View')
+      ? h(NButton, { size: 'tiny', text: true, type: 'error', onClick: () => showJson('Error Details', row.error_details) }, () => 'View')
       : h('span', { style: 'color: #999;' }, '—'),
   },
 ];
@@ -294,14 +311,17 @@ const eventColumns: DataTableColumns<EventRecord> = [
 
 async function loadRun() {
   loading.value = true;
+  pageError.value = null;
   try {
     const runId = route.params.runId as string;
     const res = await api.getDispatcherRun(runId);
     if (res.success && res.data) {
       run.value = res.data as RunRecord;
+    } else {
+      pageError.value = res.error || 'Run not found';
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    pageError.value = err instanceof Error ? err.message : 'Failed to load run';
   } finally {
     loading.value = false;
   }
