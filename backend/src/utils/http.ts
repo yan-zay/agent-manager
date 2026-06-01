@@ -18,7 +18,7 @@ export function parsePositiveInt(
   value: unknown,
   options: PositiveIntOptions
 ): number {
-  if (value === undefined || value === null || value === '') {
+  if (value === undefined || value === null || value === '' || (typeof value === 'string' && value.trim() === '')) {
     return options.defaultValue;
   }
 
@@ -34,7 +34,7 @@ export function parseNonNegativeInt(
   value: unknown,
   options: PositiveIntOptions
 ): number {
-  if (value === undefined || value === null || value === '') {
+  if (value === undefined || value === null || value === '' || (typeof value === 'string' && value.trim() === '')) {
     return options.defaultValue;
   }
 
