@@ -21,6 +21,7 @@ import {
   getGitHubApiStats,
 } from '../services/dispatcher/dispatcher-service';
 import { resetStats } from '../services/dispatcher/github-api-monitor';
+import { getEffectiveConfig } from '../services/project-config-service';
 import type { DispatcherConfig, DispatcherEventLevel, DispatcherEventCategory } from '../services/dispatcher/dispatcher-types';
 
 export const dispatcherRouter = Router();
@@ -43,25 +44,27 @@ dispatcherRouter.post('/start', async (req, res, next) => {
       throw new HttpError(400, 'project_id is required');
     }
 
+    const projectConfig = await getEffectiveConfig(project_id);
+
+    // Safety check: require_manual_start
+    if (projectConfig.safety.require_manual_start) {
+      // This is a manual start via API, so it's allowed
+    }
+
+    // Safety check: allow_real_run
+    const effectiveDryRun = dry_run !== undefined ? dry_run : projectConfig.dispatcher.dry_run;
+    if (!effectiveDryRun && !projectConfig.safety.allow_real_run) {
+      throw new HttpError(403, 'Real runs are disabled by safety config. Set allow_real_run=true or use dry_run.');
+    }
+
     const config: DispatcherConfig = {
       projectId: project_id,
-      intervalSeconds: parsePositiveInt(interval_seconds, { name: 'interval_seconds', defaultValue: 30, max: 300 }),
-      dryRun: Boolean(dry_run),
+      intervalSeconds: parsePositiveInt(interval_seconds, { name: 'interval_seconds', defaultValue: projectConfig.dispatcher.interval_seconds, max: 3600 }),
+      dryRun: effectiveDryRun,
       autoStart: false,
-      maxDevWorkers: 1,
-      maxReviewWorkers: 1,
+      maxDevWorkers: projectConfig.workers.b_count,
+      maxReviewWorkers: projectConfig.workers.c_count,
     };
-
-    // Load project config to get max workers
-    try {
-      const { loadProjectsConfig } = await import('../config');
-      const projects = loadProjectsConfig();
-      const project = projects.find(p => p.project_id === project_id);
-      if (project) {
-        config.maxDevWorkers = project.max_dev_workers || 1;
-        config.maxReviewWorkers = project.max_review_workers || 1;
-      }
-    } catch { /* use defaults */ }
 
     const started = await startDispatcher(config);
     if (!started) {
@@ -109,24 +112,22 @@ dispatcherRouter.post('/run-once', async (req, res, next) => {
       throw new HttpError(400, 'project_id is required');
     }
 
+    const projectConfig = await getEffectiveConfig(project_id);
+
+    // Safety check: allow_real_run
+    const effectiveDryRun = dry_run !== undefined ? dry_run : true; // default to dry-run for safety
+    if (!effectiveDryRun && !projectConfig.safety.allow_real_run) {
+      throw new HttpError(403, 'Real runs are disabled by safety config. Set allow_real_run=true or use dry_run.');
+    }
+
     const config: DispatcherConfig = {
       projectId: project_id,
-      intervalSeconds: 30,
-      dryRun: dry_run !== false, // default to dry-run for safety
+      intervalSeconds: projectConfig.dispatcher.interval_seconds,
+      dryRun: effectiveDryRun,
       autoStart: false,
-      maxDevWorkers: 1,
-      maxReviewWorkers: 1,
+      maxDevWorkers: projectConfig.workers.b_count,
+      maxReviewWorkers: projectConfig.workers.c_count,
     };
-
-    try {
-      const { loadProjectsConfig } = await import('../config');
-      const projects = loadProjectsConfig();
-      const project = projects.find(p => p.project_id === project_id);
-      if (project) {
-        config.maxDevWorkers = project.max_dev_workers || 1;
-        config.maxReviewWorkers = project.max_review_workers || 1;
-      }
-    } catch { /* use defaults */ }
 
     const result = await runOnce(config);
     res.json(success(result));

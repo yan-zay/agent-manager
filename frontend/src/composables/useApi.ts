@@ -100,6 +100,16 @@ export function useApi() {
     getGitHubStats: () => request('/dispatcher/github-stats'),
     resetGitHubStats: () => request('/dispatcher/github-stats/reset', { method: 'POST' }),
 
+    // Project Config
+    getProjectConfig: (projectId: string) => request(`/projects/${projectId}/config`),
+    getEffectiveProjectConfig: (projectId: string) => request(`/projects/${projectId}/config/effective`),
+    updateProjectConfig: (projectId: string, config: unknown) =>
+      request(`/projects/${projectId}/config`, { method: 'PUT', body: JSON.stringify(config) }),
+    validateProjectConfig: (config: unknown) =>
+      request(`/projects/ZTSB/config/validate`, { method: 'POST', body: JSON.stringify(config) }),
+    resetProjectConfig: (projectId: string) =>
+      request(`/projects/${projectId}/config/reset`, { method: 'POST' }),
+
     health: () => fetch('/api/health').then(r => r.json()),
   };
 }
