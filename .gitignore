@@ -7,3 +7,9 @@ dist/
 /.idea/**
 /review-artifacts/**
 .playwright-cli/
+
+# Claude Code local config
+.claude/
+
+# Local screenshots
+screenshots/
