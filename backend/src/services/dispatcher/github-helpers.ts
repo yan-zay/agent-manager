@@ -1,5 +1,7 @@
 // GitHub API helper functions — shared across dispatcher sub-services
 
+import { recordGitHubApiCall, parseRateLimit } from './github-api-monitor';
+
 export function getGithubToken(): string | null {
   return process.env.GH_TOKEN || process.env.GITHUB_TOKEN || null;
 }
@@ -50,6 +52,12 @@ export async function githubFetch(
       body: options?.body,
       signal: controller.signal,
     });
+
+    // Record API call statistics
+    const rateLimit = parseRateLimit(response);
+    const error = response.status >= 400 ? `HTTP ${response.status}` : undefined;
+    recordGitHubApiCall(response.status, rateLimit || undefined, error);
+
     return response;
   } finally {
     clearTimeout(timeout);

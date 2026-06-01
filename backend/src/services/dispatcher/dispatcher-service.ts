@@ -30,6 +30,12 @@ export {
 } from './queue-snapshot-service';
 
 export {
+  getGitHubApiStats,
+  isRateLimitLow,
+  getRateLimitResetSeconds,
+} from './github-api-monitor';
+
+export {
   getRuns,
   getRun,
   getRunCycles,

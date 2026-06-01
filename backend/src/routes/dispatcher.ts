@@ -17,6 +17,7 @@ import {
   getRuns,
   getRun,
   getRunCycles,
+  getGitHubApiStats,
 } from '../services/dispatcher/dispatcher-service';
 import type { DispatcherConfig, DispatcherEventLevel, DispatcherEventCategory } from '../services/dispatcher/dispatcher-types';
 
@@ -207,4 +208,9 @@ dispatcherRouter.get('/runs/:runId/cycles', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// GET /api/v1/dispatcher/github-stats
+dispatcherRouter.get('/github-stats', (_req, res) => {
+  res.json(success(getGitHubApiStats()));
 });
