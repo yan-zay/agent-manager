@@ -74,19 +74,18 @@ export async function recordRunFailure(runId: string, error: string): Promise<vo
 }
 
 /**
- * 更新运行统计（累计模式）
+ * 更新运行统计（全部累计模式）
  */
 export async function updateRunStats(
   runId: string,
-  cycleCount: number,
   actionCount: number,
   errorCount: number
 ): Promise<void> {
   await execute(
     `UPDATE dispatcher_runs
-     SET cycle_count = ?, action_count = action_count + ?, error_count = error_count + ?
+     SET cycle_count = cycle_count + 1, action_count = action_count + ?, error_count = error_count + ?
      WHERE run_id = ?`,
-    [cycleCount, actionCount, errorCount, runId]
+    [actionCount, errorCount, runId]
   );
 }
 

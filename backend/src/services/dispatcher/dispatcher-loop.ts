@@ -450,7 +450,7 @@ async function executeCycle(config: DispatcherConfig, runId: string, updateGloba
   // Update run stats
   if (updateGlobals && currentRunId) {
     try {
-      await updateRunStats(currentRunId, cycleCount, allActions.length, errors.length);
+      await updateRunStats(currentRunId, allActions.length, errors.length);
     } catch { /* ignore */ }
   }
 

@@ -27,7 +27,7 @@ export function parsePositiveInt(
     throw new HttpError(400, `${options.name} must be a positive integer`);
   }
 
-  return options.max ? Math.min(parsed, options.max) : parsed;
+  return options.max != null ? Math.min(parsed, options.max) : parsed;
 }
 
 export function parseNonNegativeInt(
@@ -43,7 +43,7 @@ export function parseNonNegativeInt(
     throw new HttpError(400, `${options.name} must be a non-negative integer`);
   }
 
-  return options.max ? Math.min(parsed, options.max) : parsed;
+  return options.max != null ? Math.min(parsed, options.max) : parsed;
 }
 
 export function getErrorStatus(err: unknown): number {

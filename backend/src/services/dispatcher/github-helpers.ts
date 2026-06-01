@@ -78,6 +78,7 @@ export async function githubFetch(
 
 export async function githubFetchWithRetry(url: string, token: string, maxRetries = 2): Promise<Response> {
   let lastError: Error | undefined;
+  let lastResponse: Response | undefined;
   const BACKOFF_MS = 1000;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -87,8 +88,13 @@ export async function githubFetchWithRetry(url: string, token: string, maxRetrie
       if (resp.status >= 400 && resp.status < 500) return resp;
       // Retry on 5xx with backoff
       if (resp.status >= 500 && attempt < maxRetries) {
+        lastResponse = resp;
         await new Promise(r => setTimeout(r, BACKOFF_MS * (attempt + 1)));
         continue;
+      }
+      // On final attempt with 5xx, throw instead of returning
+      if (resp.status >= 500) {
+        throw new Error(`GitHub API error: HTTP ${resp.status} after ${maxRetries + 1} attempts`);
       }
       return resp;
     } catch (err) {

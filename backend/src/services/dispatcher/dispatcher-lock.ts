@@ -76,8 +76,10 @@ export async function releaseLock(projectId: string): Promise<void> {
     return;
   }
 
+  let releaseSucceeded = false;
   try {
     await lockConnection.query(`SELECT RELEASE_LOCK(?)`, [LOCK_NAME]);
+    releaseSucceeded = true;
     emitDispatcherEvent({
       projectId,
       level: 'info',
@@ -92,7 +94,13 @@ export async function releaseLock(projectId: string): Promise<void> {
       message: `Lock release error: ${err instanceof Error ? err.message : String(err)}`,
     });
   } finally {
-    try { lockConnection.release(); } catch { /* ignore */ }
+    if (releaseSucceeded) {
+      // Normal path: return connection to pool
+      try { lockConnection.release(); } catch { /* ignore */ }
+    } else {
+      // RELEASE_LOCK failed: destroy connection to force MySQL to release the lock
+      try { lockConnection.destroy(); } catch { /* ignore */ }
+    }
     lockConnection = null;
     currentLock = { held: false, owner: null, acquiredAt: null };
   }
