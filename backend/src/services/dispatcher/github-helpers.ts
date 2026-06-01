@@ -53,12 +53,24 @@ export async function githubFetch(
       signal: controller.signal,
     });
 
-    // Record API call statistics
-    const rateLimit = parseRateLimit(response);
-    const error = response.status >= 400 ? `HTTP ${response.status}` : undefined;
-    recordGitHubApiCall(response.status, rateLimit || undefined, error);
+    // Record API call statistics (wrapped to prevent monitoring from breaking the response)
+    try {
+      const rateLimit = parseRateLimit(response);
+      const error = response.status >= 400 ? `HTTP ${response.status}` : undefined;
+      recordGitHubApiCall(response.status, rateLimit || undefined, error);
+    } catch {
+      // Monitoring failure should not break the actual API call
+    }
 
     return response;
+  } catch (err) {
+    // Record network errors (timeout, DNS, connection refused) as status 0
+    try {
+      recordGitHubApiCall(0, undefined, err instanceof Error ? err.message : String(err));
+    } catch {
+      // Monitoring failure should not break error propagation
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
   }

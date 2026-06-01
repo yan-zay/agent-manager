@@ -77,10 +77,15 @@ export function parseRateLimit(response: Response): GitHubRateLimit | null {
 }
 
 /**
- * 获取 GitHub API 统计
+ * 获取 GitHub API 统计（深拷贝，防止外部污染内部状态）
  */
 export function getGitHubApiStats(): GitHubApiStats {
-  return { ...stats };
+  return {
+    ...stats,
+    errorsByStatus: { ...stats.errorsByStatus },
+    lastError: stats.lastError ? { ...stats.lastError } : null,
+    rateLimit: stats.rateLimit ? { ...stats.rateLimit } : null,
+  };
 }
 
 /**

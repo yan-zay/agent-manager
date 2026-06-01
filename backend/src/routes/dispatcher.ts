@@ -2,7 +2,7 @@
 
 import { Router } from 'express';
 import { success, error } from '../utils/result';
-import { HttpError, parsePositiveInt } from '../utils/http';
+import { HttpError, parsePositiveInt, parseNonNegativeInt } from '../utils/http';
 import {
   startDispatcher,
   stopDispatcher,
@@ -177,7 +177,7 @@ dispatcherRouter.get('/runs', async (req, res, next) => {
     const result = await getRuns(
       project_id as string | undefined,
       limit ? parsePositiveInt(limit, { name: 'limit', defaultValue: 50, max: 200 }) : 50,
-      offset ? parsePositiveInt(offset, { name: 'offset', defaultValue: 0 }) : 0
+      offset != null ? parseNonNegativeInt(offset, { name: 'offset', defaultValue: 0 }) : 0
     );
     res.json(success(result));
   } catch (err) {

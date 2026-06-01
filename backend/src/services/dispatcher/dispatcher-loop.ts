@@ -424,17 +424,14 @@ async function executeCycle(config: DispatcherConfig, runId: string, updateGloba
       queueSnapshot,
       errorDetails: errors.length > 0 ? errors : undefined,
     });
-    console.log(`[dispatcher] Recorded cycle ${cycleNum} for run ${runId}`);
   } catch (err) {
     // Non-fatal: log but continue
-    const errMsg = `Failed to record cycle: ${err instanceof Error ? err.message : String(err)}`;
-    console.error(`[dispatcher] ${errMsg}`);
     emitDispatcherEvent({
       runId,
       projectId: config.projectId,
       level: 'warn',
       category: 'lifecycle',
-      message: errMsg,
+      message: `Failed to record cycle: ${err instanceof Error ? err.message : String(err)}`,
     });
   }
 
