@@ -43,6 +43,9 @@ export function useApi() {
       request(`/workers/${role}/start`, { method: 'POST', body: JSON.stringify({ project_id: projectId }) }),
     stopWorker: (workerId: string) => request(`/workers/${workerId}/stop`, { method: 'POST' }),
     restartWorker: (workerId: string) => request(`/workers/${workerId}/restart`, { method: 'POST' }),
+    deleteWorker: (workerId: string) => request(`/workers/${workerId}`, { method: 'DELETE' }),
+    getWorkerLogs: (workerId: string, lines?: number) =>
+      request(`/workers/${workerId}/logs${lines ? `?lines=${lines}` : ''}`),
 
     getLogFiles: () => request('/logs/files'),
     getLogWorkers: () => request('/logs/workers'),

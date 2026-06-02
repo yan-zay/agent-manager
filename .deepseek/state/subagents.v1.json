@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "agents": [
+    {
+      "id": "agent_7fea5c8f",
+      "session_name": "review-backend-services",
+      "fork_context": false,
+      "agent_type": "review",
+      "prompt": "You are doing a thorough code review of the backend services layer. Read ALL files in backend/src/services/ (including the dispatcher/ subdirectory) and provide a detailed review covering:\n\n1. **Security issues**: SQL injection, secret leakage, race conditions\n2. **Error handling**: Missing try-catch, swallowed errors, unhandled edge cases\n3. **Logic bugs**: State machine violations, incorrect transitions, data corruption risks\n4. **Concurrency**: Race conditions in dispatcher, lock handling, connection pool issues\n5. **Performance**: N+1 queries, missing indexes, inefficient loops\n6. **Code quality**: Dead code, unused imports, inconsistent patterns, code duplication\n\nFor each issue found, specify:\n- File and line number  \n- Severity (critical/high/medium/low)\n- Description\n- Suggested fix\n\nFiles to review:\n- backend/src/services/issue-service.ts\n- backend/src/services/issue-log-service.ts\n- backend/src/services/worker-service.ts\n- backend/src/services/worker-registry.ts\n- backend/src/services/worker-health-service.ts\n- backend/src/services/heartbeat-service.ts\n- backend/src/services/github-service.ts\n- backend/src/services/log-stream-service.ts\n- backend/src/services/config-service.ts\n- backend/src/services/alert-service.ts\n- backend/src/services/project-config-service.ts\n- backend/src/services/stuck-issue-service.ts\n- backend/src/services/dispatcher/dispatcher-types.ts\n- backend/src/services/dispatcher/dispatcher-events.ts\n- backend/src/services/dispatcher/dispatcher-lock.ts\n- backend/src/services/dispatcher/dispatcher-loop.ts\n- backend/src/services/dispatcher/dispatcher-runs.ts\n- backend/src/services/dispatcher/dispatcher-service.ts\n- backend/src/services/dispatcher/github-sync-service.ts\n- backend/src/services/dispatcher/github-helpers.ts\n- backend/src/services/dispatcher/github-api-monitor.ts\n- backend/src/services/dispatcher/label-sync-service.ts\n- backend/src/services/dispatcher/claim-recovery-service.ts\n- backend/src/services/dispatcher/changes-recovery-service.ts\n- backend/src/services/dispatcher/merge-sync-service.ts\n- backend/src/services/dispatcher/worker-supervisor-service.ts\n- backend/src/services/dispatcher/queue-snapshot-service.ts",
+      "assignment": {
+        "objective": "You are doing a thorough code review of the backend services layer. Read ALL files in backend/src/services/ (including the dispatcher/ subdirectory) and provide a detailed review covering:\n\n1. **Security issues**: SQL injection, secret leakage, race conditions\n2. **Error handling**: Missing try-catch, swallowed errors, unhandled edge cases\n3. **Logic bugs**: State machine violations, incorrect transitions, data corruption risks\n4. **Concurrency**: Race conditions in dispatcher, lock handling, connection pool issues\n5. **Performance**: N+1 queries, missing indexes, inefficient loops\n6. **Code quality**: Dead code, unused imports, inconsistent patterns, code duplication\n\nFor each issue found, specify:\n- File and line number  \n- Severity (critical/high/medium/low)\n- Description\n- Suggested fix\n\nFiles to review:\n- backend/src/services/issue-service.ts\n- backend/src/services/issue-log-service.ts\n- backend/src/services/worker-service.ts\n- backend/src/services/worker-registry.ts\n- backend/src/services/worker-health-service.ts\n- backend/src/services/heartbeat-service.ts\n- backend/src/services/github-service.ts\n- backend/src/services/log-stream-service.ts\n- backend/src/services/config-service.ts\n- backend/src/services/alert-service.ts\n- backend/src/services/project-config-service.ts\n- backend/src/services/stuck-issue-service.ts\n- backend/src/services/dispatcher/dispatcher-types.ts\n- backend/src/services/dispatcher/dispatcher-events.ts\n- backend/src/services/dispatcher/dispatcher-lock.ts\n- backend/src/services/dispatcher/dispatcher-loop.ts\n- backend/src/services/dispatcher/dispatcher-runs.ts\n- backend/src/services/dispatcher/dispatcher-service.ts\n- backend/src/services/dispatcher/github-sync-service.ts\n- backend/src/services/dispatcher/github-helpers.ts\n- backend/src/services/dispatcher/github-api-monitor.ts\n- backend/src/services/dispatcher/label-sync-service.ts\n- backend/src/services/dispatcher/claim-recovery-service.ts\n- backend/src/services/dispatcher/changes-recovery-service.ts\n- backend/src/services/dispatcher/merge-sync-service.ts\n- backend/src/services/dispatcher/worker-supervisor-service.ts\n- backend/src/services/dispatcher/queue-snapshot-service.ts"
+      },
+      "model": "mimo-v2.5-pro",
+      "nickname": "Spinner",
+      "status": {
+        "Failed": "Rate limit exceeded: {\n    \"error\": {\n        \"code\": \"429\",\n        \"message\": \"Too many requests\",\n        \"type\": \"limitation\"\n    }\n}\n"
+      },
+      "result": null,
+      "steps_taken": 0,
+      "duration_ms": 159640,
+      "allowed_tools": [],
+      "updated_at_ms": 1780364153244,
+      "session_boot_id": "boot_db30b9dd-dde"
+    },
+    {
+      "id": "agent_d1203331",
+      "session_name": "review-schema-ws",
+      "fork_context": false,
+      "agent_type": "review",
+      "prompt": "You are doing a thorough code review of the database schema and WebSocket layer. Read ALL files and provide a detailed review covering:\n\n1. **Schema issues**: Missing indexes, missing foreign keys, data type issues, missing constraints\n2. **Schema evolution**: Migration safety, backward compatibility\n3. **WebSocket issues**: Error handling, memory leaks, missing disconnection cleanup, event ordering\n4. **Security**: Missing authentication, missing rate limiting, event filtering\n\nFor each issue found, specify:\n- File and line number\n- Severity (critical/high/medium/low)  \n- Description\n- Suggested fix\n\nFiles to review:\n- backend/schema/03-dispatcher-events.sql\n- backend/schema/04-dispatcher-runs.sql\n- backend/schema/05-project-configs.sql\n- backend/schema/06-alerts-and-health.sql\n- backend/src/ws/index.ts\n- backend/tsconfig.json\n- backend/package.json",
+      "assignment": {
+        "objective": "You are doing a thorough code review of the database schema and WebSocket layer. Read ALL files and provide a detailed review covering:\n\n1. **Schema issues**: Missing indexes, missing foreign keys, data type issues, missing constraints\n2. **Schema evolution**: Migration safety, backward compatibility\n3. **WebSocket issues**: Error handling, memory leaks, missing disconnection cleanup, event ordering\n4. **Security**: Missing authentication, missing rate limiting, event filtering\n\nFor each issue found, specify:\n- File and line number\n- Severity (critical/high/medium/low)  \n- Description\n- Suggested fix\n\nFiles to review:\n- backend/schema/03-dispatcher-events.sql\n- backend/schema/04-dispatcher-runs.sql\n- backend/schema/05-project-configs.sql\n- backend/schema/06-alerts-and-health.sql\n- backend/src/ws/index.ts\n- backend/tsconfig.json\n- backend/package.json"
+      },
+      "model": "mimo-v2.5-pro",
+      "nickname": "亚马逊河豚",
+      "status": {
+        "Failed": "Rate limit exceeded: {\n    \"error\": {\n        \"code\": \"429\",\n        \"message\": \"Too many requests\",\n        \"type\": \"limitation\"\n    }\n}\n"
+      },
+      "result": null,
+      "steps_taken": 0,
+      "duration_ms": 159498,
+      "allowed_tools": [],
+      "updated_at_ms": 1780364153244,
+      "session_boot_id": "boot_db30b9dd-dde"
+    },
+    {
+      "id": "agent_e2016759",
+      "session_name": "review-frontend",
+      "fork_context": false,
+      "agent_type": "review",
+      "prompt": "You are doing a thorough code review of the frontend codebase. Read ALL frontend source files and provide a detailed review covering:\n\n1. **Security**: XSS vectors, unsafe HTML rendering, token exposure\n2. **Type safety**: Any types, missing type annotations, incorrect type assertions\n3. **Error handling**: Missing error boundaries, unhandled API failures, missing loading states\n4. **Reactivity**: Vue reactivity issues, missing computed refs, unnecessary re-renders\n5. **API integration**: Missing error handling, inconsistent data fetching patterns\n6. **Accessibility**: Missing ARIA labels, keyboard navigation issues\n7. **Code quality**: Dead code, unused imports, component organization\n8. **Performance**: Large bundle components, missing lazy loading, unnecessary watchers\n9. **UX issues**: Missing loading indicators, error feedback, empty states\n\nFor each issue found, specify:\n- File and line number\n- Severity (critical/high/medium/low)\n- Description\n- Suggested fix\n\nFiles to review (read ALL of them):\n- frontend/src/main.ts\n- frontend/src/App.vue\n- frontend/src/env.d.ts\n- frontend/src/router/index.ts\n- frontend/src/composables/useApi.ts\n- frontend/src/composables/useSocket.ts\n- frontend/src/stores/dashboard.ts\n- frontend/src/stores/issues.ts\n- frontend/src/stores/workers.ts\n- frontend/src/stores/logs.ts\n- frontend/src/stores/projects.ts\n- frontend/src/styles/main.css\n- frontend/src/views/DashboardView.vue\n- frontend/src/views/IssuesView.vue\n- frontend/src/views/IssueDetailView.vue\n- frontend/src/views/WorkerPoolView.vue\n- frontend/src/views/LogViewerView.vue\n- frontend/src/views/DispatcherView.vue\n- frontend/src/views/DispatcherRunsView.vue\n- frontend/src/views/DispatcherRunDetailView.vue\n- frontend/src/views/DispatcherSettingsView.vue\n- frontend/src/views/ProjectsView.vue\n- frontend/src/views/SettingsView.vue\n- frontend/src/views/AlertsView.vue\n- frontend/src/views/RequirementsView.vue\n- frontend/src/views/NewRequirementView.vue\n- frontend/src/components/layout/AppLayout.vue\n- frontend/src/components/layout/SideNav.vue\n- frontend/src/components/dashboard/RecentEvents.vue\n- frontend/src/components/dashboard/StatusDistribution.vue\n- frontend/src/components/dashboard/WorkerSummaryCard.vue\n- frontend/src/components/issues/IssueFilters.vue\n- frontend/src/components/issues/IssueTimeline.vue\n- frontend/vite.config.ts\n- frontend/tsconfig.json",
+      "assignment": {
+        "objective": "You are doing a thorough code review of the frontend codebase. Read ALL frontend source files and provide a detailed review covering:\n\n1. **Security**: XSS vectors, unsafe HTML rendering, token exposure\n2. **Type safety**: Any types, missing type annotations, incorrect type assertions\n3. **Error handling**: Missing error boundaries, unhandled API failures, missing loading states\n4. **Reactivity**: Vue reactivity issues, missing computed refs, unnecessary re-renders\n5. **API integration**: Missing error handling, inconsistent data fetching patterns\n6. **Accessibility**: Missing ARIA labels, keyboard navigation issues\n7. **Code quality**: Dead code, unused imports, component organization\n8. **Performance**: Large bundle components, missing lazy loading, unnecessary watchers\n9. **UX issues**: Missing loading indicators, error feedback, empty states\n\nFor each issue found, specify:\n- File and line number\n- Severity (critical/high/medium/low)\n- Description\n- Suggested fix\n\nFiles to review (read ALL of them):\n- frontend/src/main.ts\n- frontend/src/App.vue\n- frontend/src/env.d.ts\n- frontend/src/router/index.ts\n- frontend/src/composables/useApi.ts\n- frontend/src/composables/useSocket.ts\n- frontend/src/stores/dashboard.ts\n- frontend/src/stores/issues.ts\n- frontend/src/stores/workers.ts\n- frontend/src/stores/logs.ts\n- frontend/src/stores/projects.ts\n- frontend/src/styles/main.css\n- frontend/src/views/DashboardView.vue\n- frontend/src/views/IssuesView.vue\n- frontend/src/views/IssueDetailView.vue\n- frontend/src/views/WorkerPoolView.vue\n- frontend/src/views/LogViewerView.vue\n- frontend/src/views/DispatcherView.vue\n- frontend/src/views/DispatcherRunsView.vue\n- frontend/src/views/DispatcherRunDetailView.vue\n- frontend/src/views/DispatcherSettingsView.vue\n- frontend/src/views/ProjectsView.vue\n- frontend/src/views/SettingsView.vue\n- frontend/src/views/AlertsView.vue\n- frontend/src/views/RequirementsView.vue\n- frontend/src/views/NewRequirementView.vue\n- frontend/src/components/layout/AppLayout.vue\n- frontend/src/components/layout/SideNav.vue\n- frontend/src/components/dashboard/RecentEvents.vue\n- frontend/src/components/dashboard/StatusDistribution.vue\n- frontend/src/components/dashboard/WorkerSummaryCard.vue\n- frontend/src/components/issues/IssueFilters.vue\n- frontend/src/components/issues/IssueTimeline.vue\n- frontend/vite.config.ts\n- frontend/tsconfig.json"
+      },
+      "model": "mimo-v2.5-pro",
+      "nickname": "小虎鲸",
+      "status": {
+        "Failed": "Rate limit exceeded: {\n    \"error\": {\n        \"code\": \"429\",\n        \"message\": \"Too many requests\",\n        \"type\": \"limitation\"\n    }\n}\n"
+      },
+      "result": null,
+      "steps_taken": 0,
+      "duration_ms": 159576,
+      "allowed_tools": [],
+      "updated_at_ms": 1780364153244,
+      "session_boot_id": "boot_db30b9dd-dde"
+    },
+    {
+      "id": "agent_f31968c3",
+      "session_name": "review-backend-routes",
+      "fork_context": false,
+      "agent_type": "review",
+      "prompt": "You are doing a thorough code review of the backend routes layer. Read ALL files in backend/src/routes/ and provide a detailed review covering:\n\n1. **Security issues**: SQL injection, missing validation, unauthorized access, input sanitization\n2. **Error handling**: Missing try-catch, unhandled promise rejections, missing error responses\n3. **Logic bugs**: Incorrect queries, wrong HTTP status codes, missing fields in responses\n4. **API consistency**: Consistent envelope format, REST conventions, naming conventions\n5. **Performance**: N+1 queries, missing indexes hints, inefficient patterns\n6. **Missing functionality**: Incomplete CRUD, missing pagination, missing filters\n\nFor each issue found, specify:\n- File and line number\n- Severity (critical/high/medium/low)\n- Description\n- Suggested fix\n\nFiles to review:\n- backend/src/routes/dashboard.ts\n- backend/src/routes/issues.ts\n- backend/src/routes/workers.ts\n- backend/src/routes/logs.ts\n- backend/src/routes/projects.ts\n- backend/src/routes/requirements.ts\n- backend/src/routes/settings.ts\n- backend/src/routes/dispatcher.ts\n- backend/src/routes/project-config.ts\n- backend/src/routes/alerts.ts\n\nAlso read backend/src/utils/result.ts, backend/src/utils/http.ts, backend/src/utils/paths.ts, backend/src/utils/yaml.ts, backend/src/utils/powershell.ts and include utility issues in your report.",
+      "assignment": {
+        "objective": "You are doing a thorough code review of the backend routes layer. Read ALL files in backend/src/routes/ and provide a detailed review covering:\n\n1. **Security issues**: SQL injection, missing validation, unauthorized access, input sanitization\n2. **Error handling**: Missing try-catch, unhandled promise rejections, missing error responses\n3. **Logic bugs**: Incorrect queries, wrong HTTP status codes, missing fields in responses\n4. **API consistency**: Consistent envelope format, REST conventions, naming conventions\n5. **Performance**: N+1 queries, missing indexes hints, inefficient patterns\n6. **Missing functionality**: Incomplete CRUD, missing pagination, missing filters\n\nFor each issue found, specify:\n- File and line number\n- Severity (critical/high/medium/low)\n- Description\n- Suggested fix\n\nFiles to review:\n- backend/src/routes/dashboard.ts\n- backend/src/routes/issues.ts\n- backend/src/routes/workers.ts\n- backend/src/routes/logs.ts\n- backend/src/routes/projects.ts\n- backend/src/routes/requirements.ts\n- backend/src/routes/settings.ts\n- backend/src/routes/dispatcher.ts\n- backend/src/routes/project-config.ts\n- backend/src/routes/alerts.ts\n\nAlso read backend/src/utils/result.ts, backend/src/utils/http.ts, backend/src/utils/paths.ts, backend/src/utils/yaml.ts, backend/src/utils/powershell.ts and include utility issues in your report."
+      },
+      "model": "mimo-v2.5-pro",
+      "nickname": "Rice's",
+      "status": {
+        "Failed": "SSE stream request did not receive response headers after 45s. `codewhale doctor` can still pass when non-streaming requests work; on Windows or proxy networks, try `DEEPSEEK_FORCE_HTTP1=1` and rerun `codewhale`."
+      },
+      "result": null,
+      "steps_taken": 0,
+      "duration_ms": 159703,
+      "allowed_tools": [],
+      "updated_at_ms": 1780364153244,
+      "session_boot_id": "boot_db30b9dd-dde"
+    }
+  ]
+}

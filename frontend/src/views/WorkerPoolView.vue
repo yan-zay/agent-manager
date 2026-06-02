@@ -12,6 +12,7 @@
         />
         <n-button type="primary" size="small" :loading="startingB" @click="startB">Start B Worker</n-button>
         <n-button type="primary" size="small" :loading="startingC" @click="startC">Start C Worker</n-button>
+        <n-button size="small" :loading="store.isLoading" @click="refreshAll">Refresh</n-button>
       </n-space>
     </div>
 
@@ -50,9 +51,11 @@
 
       <div v-else-if="filteredWorkers.length === 0" class="empty-state">
         <div class="icon">🖥️</div>
-        <p>暂无匹配的 Worker</p>
+        <p v-if="!showStopped && store.workers.length > 0">No active workers matching filter</p>
+        <p v-else-if="store.workers.length === 0">No workers found</p>
+        <p v-else>No workers match the current filter</p>
         <p style="font-size:12px; margin-top:8px">
-          {{ store.workers.length === 0 ? '点击上方按钮启动 B/C Worker' : '尝试切换筛选条件' }}
+          {{ store.workers.length === 0 ? 'Click above to start a B/C Worker' : 'Try changing the filter or toggle "Show all"' }}
         </p>
       </div>
 
@@ -87,6 +90,22 @@
                 </n-tag>
               </n-descriptions-item>
             </n-descriptions>
+
+            <!-- Logs section -->
+            <n-collapse v-model:expanded-names="expandedLogs[w.workerId]" style="margin-top: 8px">
+              <n-collapse-item title="Recent Logs" :name="w.workerId">
+                <div v-if="workerLogs[w.workerId]?.loading" style="padding: 8px; text-align: center">
+                  <n-spin size="small" />
+                </div>
+                <div v-else-if="workerLogs[w.workerId]?.lines?.length" class="log-container">
+                  <pre class="log-pre">{{ workerLogs[w.workerId].lines.join('\n') }}</pre>
+                </div>
+                <div v-else style="padding: 8px; color: #999; font-size: 12px">
+                  No log files found
+                </div>
+              </n-collapse-item>
+            </n-collapse>
+
             <template #action>
               <n-space v-if="w.managed" :size="8">
                 <n-button size="tiny" @click="stop(w.workerId)" :loading="stoppingId === w.workerId">Stop</n-button>
@@ -98,10 +117,22 @@
                   @click="recover(w.workerId)"
                   :loading="recoveringId === w.workerId"
                 >Recover</n-button>
+                <n-popconfirm @positive-click="deleteWorker(w.workerId)">
+                  <template #trigger>
+                    <n-button size="tiny" type="error" :loading="deletingId === w.workerId">Delete</n-button>
+                  </template>
+                  Delete worker {{ w.workerId }}? This will stop it if running and remove all registry entries.
+                </n-popconfirm>
               </n-space>
-              <n-text v-else depth="3" style="font-size:12px">
-                External - use taskkill to stop
-              </n-text>
+              <n-space v-else :size="8" align="center">
+                <n-text depth="3" style="font-size:12px">External - use taskkill to stop</n-text>
+                <n-popconfirm @positive-click="deleteWorker(w.workerId)">
+                  <template #trigger>
+                    <n-button size="tiny" type="error" :loading="deletingId === w.workerId">Delete</n-button>
+                  </template>
+                  Delete worker {{ w.workerId }}? This removes it from the registry and cleans up logs.
+                </n-popconfirm>
+              </n-space>
             </template>
           </n-card>
         </n-grid-item>
@@ -111,7 +142,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { useMessage } from 'naive-ui';
@@ -134,7 +165,12 @@ const startingC = ref(false);
 const stoppingId = ref<string | null>(null);
 const restartingId = ref<string | null>(null);
 const recoveringId = ref<string | null>(null);
+const deletingId = ref<string | null>(null);
 const healthIssues = ref<{ worker_id: string; issue_type: string; message: string }[]>([]);
+
+// Logs state: tracks expanded panels and loaded log data per worker
+const expandedLogs = reactive<Record<string, string[]>>({});
+const workerLogs = reactive<Record<string, { loading: boolean; lines: string[]; file?: string }>>({});
 
 const activeCount = computed(() =>
   store.workers.filter(w => w.status !== 'stopped').length
@@ -157,9 +193,7 @@ const filteredWorkers = computed(() => {
     list = list.filter(w => w.role === roleFilter.value);
   }
   if (!showStopped.value) {
-    const active = list.filter(w => w.status !== 'stopped');
-    if (active.length > 0) return active;
-    // No active workers in this filter; show all so user can see what exists.
+    return list.filter(w => w.status !== 'stopped');
   }
   return list;
 });
@@ -272,6 +306,26 @@ async function restart(id: string) {
   }
 }
 
+async function deleteWorker(workerId: string) {
+  deletingId.value = workerId;
+  try {
+    const res = await api.deleteWorker(workerId);
+    if (res.success) {
+      message.success(`Worker ${workerId} deleted`);
+      // Clean up local logs state
+      delete workerLogs[workerId];
+      delete expandedLogs[workerId];
+      await store.loadWorkers();
+    } else {
+      message.error(res.error || 'Failed to delete worker');
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : 'Failed');
+  } finally {
+    deletingId.value = null;
+  }
+}
+
 function getWorkerHealthStatus(workerId: string): string | null {
   const issue = healthIssues.value.find(h => h.worker_id === workerId);
   return issue ? issue.issue_type : 'healthy';
@@ -305,6 +359,45 @@ async function recover(workerId: string) {
   }
 }
 
+async function loadWorkerLogs(workerId: string) {
+  workerLogs[workerId] = { loading: true, lines: [] };
+  try {
+    const res = await api.getWorkerLogs(workerId, 20);
+    if (res.success && res.data) {
+      const data = res.data as { lines: string[]; file?: string };
+      workerLogs[workerId] = { loading: false, lines: data.lines || [], file: data.file };
+    } else {
+      workerLogs[workerId] = { loading: false, lines: [] };
+    }
+  } catch {
+    workerLogs[workerId] = { loading: false, lines: [] };
+  }
+}
+
+// Watch for log panel expansions to lazy-load logs
+watch(
+  () => ({ ...expandedLogs }),
+  (newVal) => {
+    for (const workerId of Object.keys(newVal)) {
+      if (newVal[workerId]?.length > 0 && !workerLogs[workerId]) {
+        loadWorkerLogs(workerId);
+      }
+    }
+  },
+  { deep: true }
+);
+
+async function refreshAll() {
+  await store.loadWorkers();
+  await loadHealthData();
+  // Reload logs for any expanded panels
+  for (const workerId of Object.keys(expandedLogs)) {
+    if (expandedLogs[workerId]?.length > 0) {
+      loadWorkerLogs(workerId);
+    }
+  }
+}
+
 function handleWorkerChanged() {
   store.loadWorkers();
   loadHealthData();
@@ -323,3 +416,41 @@ onUnmounted(() => {
   socket.disconnect();
 });
 </script>
+
+<style scoped>
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.page-header h1 {
+  margin: 0;
+  font-size: 20px;
+}
+.empty-state {
+  text-align: center;
+  padding: 48px 0;
+  color: #999;
+}
+.empty-state .icon {
+  font-size: 48px;
+  margin-bottom: 12px;
+}
+.log-container {
+  max-height: 240px;
+  overflow-y: auto;
+  background: #1e1e1e;
+  border-radius: 4px;
+  padding: 8px;
+}
+.log-pre {
+  margin: 0;
+  font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #d4d4d4;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+</style>
