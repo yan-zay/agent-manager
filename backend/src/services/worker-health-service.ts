@@ -1,5 +1,6 @@
 import { getAllWorkers } from './worker-service';
 import { scanWorkerHeartbeats } from './heartbeat-service';
+import { getEffectiveConfig } from './project-config-service';
 
 export interface WorkerHealthIssue {
   worker_id: string;
@@ -14,6 +15,17 @@ const STUCK_ISSUE_MS = 30 * 60 * 1000; // 30 minutes
 
 export async function checkWorkerHealth(projectId: string): Promise<WorkerHealthIssue[]> {
   const issues: WorkerHealthIssue[] = [];
+
+  // Read restart policy from project config
+  let restartOnCrash = false;
+  let maxRestartAttempts = 2;
+  try {
+    const config = await getEffectiveConfig(projectId);
+    restartOnCrash = config.workers.restart_on_crash;
+    maxRestartAttempts = config.workers.max_restart_attempts;
+  } catch {
+    // Use defaults if config unavailable
+  }
 
   let workers;
   try {
@@ -32,13 +44,15 @@ export async function checkWorkerHealth(projectId: string): Promise<WorkerHealth
     if (worker.projectId && worker.projectId !== projectId) continue;
 
     // 1. Process died — managed worker with dead PID
+    // Only report if restart_on_crash is enabled (otherwise crash is expected/unmanaged)
     if (worker.pid && worker.status === 'stopped') {
+      if (!restartOnCrash) continue;
       issues.push({
         worker_id: worker.workerId,
         role: worker.role,
         issue_type: 'process_died',
         message: `Managed worker ${worker.workerId} process (PID ${worker.pid}) has stopped`,
-        details: { pid: worker.pid, startedAt: worker.startedAt },
+        details: { pid: worker.pid, startedAt: worker.startedAt, maxRestartAttempts },
       });
       continue;
     }
@@ -50,7 +64,7 @@ export async function checkWorkerHealth(projectId: string): Promise<WorkerHealth
         role: worker.role,
         issue_type: 'error_status',
         message: `Worker ${worker.workerId} is in error state`,
-        details: { status: worker.status },
+        details: { status: worker.status, restartOnCrash, maxRestartAttempts },
       });
       continue;
     }

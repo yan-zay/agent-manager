@@ -2,6 +2,7 @@
 
 import { query, withTransaction } from '../../db';
 import { emitDispatcherEvent } from './dispatcher-events';
+import { getEffectiveConfig } from '../project-config-service';
 import type { CycleAction } from './dispatcher-types';
 
 interface ChangesRequestedIssue {
@@ -20,6 +21,15 @@ export async function processChangesRequested(params: {
 }): Promise<{ processed: number; actions: CycleAction[] }> {
   const { projectId, repo, runId, dryRun } = params;
   const actions: CycleAction[] = [];
+
+  // Read max_attempts from project config as fallback for per-issue DB values
+  let configMaxAttempts = 3;
+  try {
+    const config = await getEffectiveConfig(projectId);
+    configMaxAttempts = config.workers.max_attempts;
+  } catch {
+    // Use default if config unavailable
+  }
 
   let issues: ChangesRequestedIssue[];
   try {
@@ -45,7 +55,8 @@ export async function processChangesRequested(params: {
   let processed = 0;
 
   for (const issue of issues) {
-    if (issue.attempt_count >= issue.max_attempts) {
+    const effectiveMaxAttempts = issue.max_attempts || configMaxAttempts;
+    if (issue.attempt_count >= effectiveMaxAttempts) {
       if (dryRun) {
         actions.push({
           category: 'changes-recovery',
@@ -54,7 +65,7 @@ export async function processChangesRequested(params: {
           issueNumber: issue.github_issue_number,
           fromState: 'changes_requested',
           toState: 'blocked',
-          detail: `Would block issue #${issue.github_issue_number}: exceeded max_attempts (${issue.max_attempts})`,
+          detail: `Would block issue #${issue.github_issue_number}: exceeded max_attempts (${effectiveMaxAttempts})`,
         });
         processed++;
         continue;
@@ -70,7 +81,7 @@ export async function processChangesRequested(params: {
               last_error = ?,
               updated_at = NOW(3)
             WHERE id = ? AND workflow_state = 'changes_requested'`,
-            [`Exceeded max_attempts (${issue.max_attempts}) after review changes requested.`, issue.id]
+            [`Exceeded max_attempts (${effectiveMaxAttempts}) after review changes requested.`, issue.id]
           );
 
           if (updateResult.affectedRows !== 1) return false;
@@ -80,7 +91,7 @@ export async function processChangesRequested(params: {
              VALUES (?, ?, ?, ?, 'blocked', 'changes_requested', 'blocked', 'D', ?, ?)`,
             [issue.id, projectId, repo, issue.github_issue_number,
              `manager-${process.pid}`,
-             `Exceeded max_attempts (${issue.max_attempts}) after review changes requested.`]
+             `Exceeded max_attempts (${effectiveMaxAttempts}) after review changes requested.`]
           );
 
           return true;
@@ -94,7 +105,7 @@ export async function processChangesRequested(params: {
             issueNumber: issue.github_issue_number,
             fromState: 'changes_requested',
             toState: 'blocked',
-            detail: `Blocked issue #${issue.github_issue_number}: exceeded max_attempts (${issue.max_attempts})`,
+            detail: `Blocked issue #${issue.github_issue_number}: exceeded max_attempts (${effectiveMaxAttempts})`,
           });
           processed++;
         }
@@ -117,7 +128,7 @@ export async function processChangesRequested(params: {
         issueNumber: issue.github_issue_number,
         fromState: 'changes_requested',
         toState: 'ready_dev',
-        detail: `Would re-promote #${issue.github_issue_number} changes_requested → ready_dev (attempt ${issue.attempt_count}/${issue.max_attempts})`,
+        detail: `Would re-promote #${issue.github_issue_number} changes_requested → ready_dev (attempt ${issue.attempt_count}/${effectiveMaxAttempts})`,
       });
       processed++;
       continue;
@@ -142,7 +153,7 @@ export async function processChangesRequested(params: {
            VALUES (?, ?, ?, ?, 'state_changed', 'changes_requested', 'ready_dev', 'D', ?, ?)`,
           [issue.id, projectId, repo, issue.github_issue_number,
            `manager-${process.pid}`,
-           `D re-promoted to ready_dev after review changes requested (attempt ${issue.attempt_count}/${issue.max_attempts}).`]
+           `D re-promoted to ready_dev after review changes requested (attempt ${issue.attempt_count}/${effectiveMaxAttempts}).`]
         );
 
         return true;
@@ -156,7 +167,7 @@ export async function processChangesRequested(params: {
           issueNumber: issue.github_issue_number,
           fromState: 'changes_requested',
           toState: 'ready_dev',
-          detail: `Re-promoted #${issue.github_issue_number} changes_requested → ready_dev (attempt ${issue.attempt_count}/${issue.max_attempts})`,
+          detail: `Re-promoted #${issue.github_issue_number} changes_requested → ready_dev (attempt ${issue.attempt_count}/${effectiveMaxAttempts})`,
         });
         processed++;
 
@@ -164,7 +175,7 @@ export async function processChangesRequested(params: {
           runId, projectId,
           level: 'event',
           category: 'changes-recovery',
-          message: `Re-promoted #${issue.github_issue_number} changes_requested → ready_dev (attempt ${issue.attempt_count}/${issue.max_attempts})`,
+          message: `Re-promoted #${issue.github_issue_number} changes_requested → ready_dev (attempt ${issue.attempt_count}/${effectiveMaxAttempts})`,
         });
       }
     } catch (err) {
