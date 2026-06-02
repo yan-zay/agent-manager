@@ -30,6 +30,12 @@ export function isValidTransition(from: string, to: string): boolean {
   return getAllowedTransitionTargets(from).includes(to);
 }
 
+/**
+ * Issue row as returned by issue-service queries (SELECT *).
+ * NOTE: A parallel IssueRow exists in dispatcher/dispatcher-types.ts with
+ * additional GitHub-mirror fields. They map to the same `issues` table but
+ * serve different API boundaries — keep separate to avoid coupling.
+ */
 export interface IssueRow {
   id: number;
   project_id: string;

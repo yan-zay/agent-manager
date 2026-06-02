@@ -99,7 +99,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useApi } from '../composables/useApi';
 import { useProjectsStore } from '../stores/projects';
 
@@ -157,7 +157,7 @@ function createDefaultConfig(): ProjectConfig {
 
 const api = useApi();
 const projectsStore = useProjectsStore();
-const PROJECT_ID = projectsStore.currentProjectId || 'ZTSB';
+const PROJECT_ID = computed(() => projectsStore.currentProjectId);
 
 const loading = ref(false);
 const saving = ref(false);
@@ -190,7 +190,7 @@ async function loadConfig() {
   loading.value = true;
   pageError.value = null;
   try {
-    const res = await api.getProjectConfig(PROJECT_ID);
+    const res = await api.getProjectConfig(PROJECT_ID.value);
     if (res.success && res.data) {
       applyConfig(res.data as ProjectConfig);
     } else {
@@ -208,7 +208,7 @@ async function handleValidate() {
   validationErrors.value = [];
   pageError.value = null;
   try {
-    const res = await api.validateProjectConfig(PROJECT_ID, config);
+    const res = await api.validateProjectConfig(PROJECT_ID.value, config);
     if (res.success && res.data) {
       const result = res.data as { valid: boolean; errors: string[] };
       if (result.valid) {
@@ -232,7 +232,7 @@ async function handleSave() {
   pageError.value = null;
   saveSuccess.value = false;
   try {
-    const res = await api.updateProjectConfig(PROJECT_ID, config);
+    const res = await api.updateProjectConfig(PROJECT_ID.value, config);
     if (res.success) {
       saveSuccess.value = true;
     } else {
@@ -251,7 +251,7 @@ async function handleReset() {
   pageError.value = null;
   saveSuccess.value = false;
   try {
-    const res = await api.resetProjectConfig(PROJECT_ID);
+    const res = await api.resetProjectConfig(PROJECT_ID.value);
     if (res.success && res.data) {
       applyConfig(res.data as ProjectConfig);
       saveSuccess.value = true;

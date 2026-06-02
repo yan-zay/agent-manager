@@ -3,6 +3,7 @@
 import { Router } from 'express';
 import { success, error } from '../utils/result';
 import { HttpError, parsePositiveInt, parseNonNegativeInt } from '../utils/http';
+import { getDefaultProjectId } from '../config';
 import {
   startDispatcher,
   stopDispatcher,
@@ -11,7 +12,7 @@ import {
   runOnce,
   getDispatcherStatus,
   getDispatcherConfig,
-  getRecentEvents,
+  getRecentDispatcherEvents,
   getEventsFromDb,
   getEventsByRunId,
   captureQueueSnapshot,
@@ -151,7 +152,7 @@ dispatcherRouter.get('/events', async (req, res, next) => {
     // Try DB first, fall back to ring buffer
     let events = await getEventsFromDb(opts);
     if (events.length === 0) {
-      events = getRecentEvents(opts);
+      events = getRecentDispatcherEvents(opts);
     }
 
     res.json(success(events));
@@ -169,7 +170,7 @@ dispatcherRouter.get('/config', (_req, res) => {
 // GET /api/v1/dispatcher/queue
 dispatcherRouter.get('/queue', async (req, res, next) => {
   try {
-    const project_id = (req.query.project_id as string) || 'ZTSB';
+    const project_id = (req.query.project_id as string) || getDefaultProjectId();
     const snapshot = await captureQueueSnapshot(project_id);
     res.json(success(snapshot));
   } catch (err) {

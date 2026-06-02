@@ -82,29 +82,31 @@ export async function ensureWorkerPoolAlive(params: {
         detail: `Would start ${needed} B worker(s) (active=${bActive.length}, desired=${maxDevWorkers})`,
       });
     } else {
-      for (let i = 0; i < needed; i++) {
-        try {
-          await startWorker('B', projectId);
+      const results = await Promise.allSettled(
+        Array.from({ length: needed }, () => startWorker('B', projectId))
+      );
+      for (const result of results) {
+        if (result.status === 'fulfilled') {
           actions.push({
             category: 'worker-supervisor',
             action: 'start-worker',
-            detail: `Started B worker (active was ${bActive.length}, desired=${maxDevWorkers})`,
+            detail: `Started B worker (desired=${maxDevWorkers})`,
           });
-          emitDispatcherEvent({
-            runId, projectId,
-            level: 'event',
-            category: 'worker-supervisor',
-            message: `Started B worker (pool: ${bActive.length + i + 1}/${maxDevWorkers})`,
-          });
-        } catch (err) {
+        } else {
           emitDispatcherEvent({
             runId, projectId,
             level: 'error',
             category: 'worker-supervisor',
-            message: `Failed to start B worker: ${err instanceof Error ? err.message : String(err)}`,
+            message: `Failed to start B worker: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
           });
         }
       }
+      emitDispatcherEvent({
+        runId, projectId,
+        level: 'event',
+        category: 'worker-supervisor',
+        message: `Started B workers (pool target: ${maxDevWorkers})`,
+      });
     }
   }
 
@@ -118,29 +120,31 @@ export async function ensureWorkerPoolAlive(params: {
         detail: `Would start ${needed} C worker(s) (active=${cActive.length}, desired=${maxReviewWorkers})`,
       });
     } else {
-      for (let i = 0; i < needed; i++) {
-        try {
-          await startWorker('C', projectId);
+      const results = await Promise.allSettled(
+        Array.from({ length: needed }, () => startWorker('C', projectId))
+      );
+      for (const result of results) {
+        if (result.status === 'fulfilled') {
           actions.push({
             category: 'worker-supervisor',
             action: 'start-worker',
-            detail: `Started C worker (active was ${cActive.length}, desired=${maxReviewWorkers})`,
+            detail: `Started C worker (desired=${maxReviewWorkers})`,
           });
-          emitDispatcherEvent({
-            runId, projectId,
-            level: 'event',
-            category: 'worker-supervisor',
-            message: `Started C worker (pool: ${cActive.length + i + 1}/${maxReviewWorkers})`,
-          });
-        } catch (err) {
+        } else {
           emitDispatcherEvent({
             runId, projectId,
             level: 'error',
             category: 'worker-supervisor',
-            message: `Failed to start C worker: ${err instanceof Error ? err.message : String(err)}`,
+            message: `Failed to start C worker: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
           });
         }
       }
+      emitDispatcherEvent({
+        runId, projectId,
+        level: 'event',
+        category: 'worker-supervisor',
+        message: `Started C workers (pool target: ${maxReviewWorkers})`,
+      });
     }
   }
 

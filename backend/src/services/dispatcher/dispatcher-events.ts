@@ -1,6 +1,7 @@
 // Dispatcher event bus — ring buffer + DB persistence + Socket.IO broadcast
 
 import { execute, query, queryOne } from '../../db';
+import { redactSecrets } from './github-helpers';
 import type { DispatcherEvent, DispatcherEventLevel, DispatcherEventCategory } from './dispatcher-types';
 
 const RING_BUFFER_MAX = 2000;
@@ -12,29 +13,6 @@ let broadcastCallback: ((event: DispatcherEvent) => void) | null = null;
 
 export function setBroadcastCallback(cb: (event: DispatcherEvent) => void): void {
   broadcastCallback = cb;
-}
-
-// Redact secrets from payloads
-function redactSecrets(obj: unknown): unknown {
-  if (typeof obj === 'string') {
-    return obj
-      .replace(/(ghp_|gho_|github_pat_)[A-Za-z0-9_]{20,}/g, '[REDACTED]')
-      .replace(/(password|token|secret|authorization)\s*[:=]\s*["']?[A-Za-z0-9_\-]{8,}["']?/gi, '$1=[REDACTED]');
-  }
-  if (Array.isArray(obj)) return obj.map(redactSecrets);
-  if (obj && typeof obj === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-      const lk = k.toLowerCase();
-      if (lk.includes('token') || lk.includes('password') || lk.includes('secret') || lk === 'authorization') {
-        out[k] = '[REDACTED]';
-      } else {
-        out[k] = redactSecrets(v);
-      }
-    }
-    return out;
-  }
-  return obj;
 }
 
 export function emitDispatcherEvent(params: {
@@ -102,7 +80,7 @@ async function persistEvent(event: DispatcherEvent): Promise<void> {
   }
 }
 
-export function getRecentEvents(opts: {
+export function getRecentDispatcherEvents(opts: {
   projectId?: string;
   level?: DispatcherEventLevel;
   category?: DispatcherEventCategory;

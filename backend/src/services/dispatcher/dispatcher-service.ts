@@ -12,7 +12,7 @@ export {
 } from './dispatcher-loop';
 
 export {
-  getRecentEvents,
+  getRecentDispatcherEvents,
   getEventsFromDb,
   getEventsByRunId,
   clearRingBuffer,

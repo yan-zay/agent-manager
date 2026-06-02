@@ -128,13 +128,10 @@ export async function scanLogWorkers(): Promise<WorkerHeartbeat[]> {
   return workers;
 }
 
+/**
+ * @deprecated V2 dispatcher uses MySQL GET_LOCK, not file locks.
+ * Kept for backward compatibility. Always returns false.
+ */
 export function checkDispatcherRunning(): boolean {
-  try {
-    if (!fs.existsSync(PATHS.dispatcherLock)) return false;
-    const fd = fs.openSync(PATHS.dispatcherLock, 'r+');
-    fs.closeSync(fd);
-    return false;
-  } catch {
-    return true;
-  }
+  return false;
 }

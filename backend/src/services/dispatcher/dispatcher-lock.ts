@@ -7,7 +7,8 @@ import type { PoolConnection } from 'mysql2/promise';
 import { emitDispatcherEvent } from './dispatcher-events';
 
 const LOCK_NAME = 'ai_factory_dispatcher';
-const LOCK_TIMEOUT_SECONDS = 0; // non-blocking acquire
+const LOCK_TIMEOUT_SECONDS = 5; // block up to 5s per attempt
+const MAX_ACQUIRE_RETRIES = 3;
 
 export interface LockState {
   held: boolean;
@@ -29,45 +30,60 @@ export async function acquireLock(projectId: string): Promise<boolean> {
     return true;
   }
 
-  try {
-    const conn = await getPool().getConnection();
-    const [rows] = await conn.query(
-      `SELECT GET_LOCK(?, ?) AS result`,
-      [LOCK_NAME, LOCK_TIMEOUT_SECONDS]
-    );
-    const result = (rows as Array<{ result: number }>)[0]?.result;
+  for (let attempt = 1; attempt <= MAX_ACQUIRE_RETRIES; attempt++) {
+    try {
+      const conn = await getPool().getConnection();
+      const [rows] = await conn.query(
+        `SELECT GET_LOCK(?, ?) AS result`,
+        [LOCK_NAME, LOCK_TIMEOUT_SECONDS]
+      );
+      const result = (rows as Array<{ result: number }>)[0]?.result;
 
-    if (result === 1) {
-      const owner = `manager-${process.pid}`;
-      lockConnection = conn; // hold the connection
-      currentLock = { held: true, owner, acquiredAt: new Date().toISOString() };
+      if (result === 1) {
+        const owner = `manager-${process.pid}`;
+        lockConnection = conn; // hold the connection
+        currentLock = { held: true, owner, acquiredAt: new Date().toISOString() };
+        emitDispatcherEvent({
+          projectId,
+          level: 'info',
+          category: 'lock',
+          message: `Dispatcher lock acquired (owner=${owner}, attempt=${attempt})`,
+        });
+        return true;
+      }
+
+      // Lock not acquired — release the connection
+      conn.release();
+
+      if (attempt < MAX_ACQUIRE_RETRIES) {
+        emitDispatcherEvent({
+          projectId,
+          level: 'warn',
+          category: 'lock',
+          message: `Lock acquisition attempt ${attempt}/${MAX_ACQUIRE_RETRIES} failed, retrying...`,
+        });
+        await new Promise(r => setTimeout(r, 1000 * attempt));
+      }
+    } catch (err) {
       emitDispatcherEvent({
         projectId,
-        level: 'info',
+        level: 'error',
         category: 'lock',
-        message: `Dispatcher lock acquired (owner=${owner}, connection held)`,
+        message: `Lock acquisition error (attempt ${attempt}): ${err instanceof Error ? err.message : String(err)}`,
       });
-      return true;
+      if (attempt < MAX_ACQUIRE_RETRIES) {
+        await new Promise(r => setTimeout(r, 1000 * attempt));
+      }
     }
-
-    // Lock not acquired — release the connection
-    conn.release();
-    emitDispatcherEvent({
-      projectId,
-      level: 'warn',
-      category: 'lock',
-      message: 'Failed to acquire dispatcher lock — another instance may be running',
-    });
-    return false;
-  } catch (err) {
-    emitDispatcherEvent({
-      projectId,
-      level: 'error',
-      category: 'lock',
-      message: `Lock acquisition error: ${err instanceof Error ? err.message : String(err)}`,
-    });
-    return false;
   }
+
+  emitDispatcherEvent({
+    projectId,
+    level: 'error',
+    category: 'lock',
+    message: `Failed to acquire dispatcher lock after ${MAX_ACQUIRE_RETRIES} attempts`,
+  });
+  return false;
 }
 
 export async function releaseLock(projectId: string): Promise<void> {

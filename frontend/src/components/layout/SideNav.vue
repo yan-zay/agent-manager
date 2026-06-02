@@ -22,7 +22,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, ref, onMounted } from 'vue';
+import { computed, h, ref, onMounted, onUnmounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import type { MenuOption } from 'naive-ui';
 import { useApi } from '../../composables/useApi';
@@ -31,6 +31,7 @@ const router = useRouter();
 const route = useRoute();
 const api = useApi();
 const backendOk = ref(false);
+let healthTimer: ReturnType<typeof setInterval> | null = null;
 
 const currentRoute = computed(() => route.path);
 
@@ -55,12 +56,24 @@ const menuOptions: MenuOption[] = [
   { label: 'Settings', key: '/settings', icon: renderIcon('⚙') },
 ];
 
-onMounted(async () => {
+async function checkHealth() {
   try {
     const data = await api.health();
     backendOk.value = data?.success === true;
   } catch {
     backendOk.value = false;
+  }
+}
+
+onMounted(() => {
+  checkHealth();
+  healthTimer = setInterval(checkHealth, 30000);
+});
+
+onUnmounted(() => {
+  if (healthTimer) {
+    clearInterval(healthTimer);
+    healthTimer = null;
   }
 });
 </script>

@@ -79,7 +79,7 @@ export function useApi() {
     },
     getDispatcherConfig: () => request('/dispatcher/config'),
     getDispatcherQueue: (projectId?: string) =>
-      request(`/dispatcher/queue?${new URLSearchParams({ project_id: projectId || 'ZTSB' }).toString()}`),
+      request(`/dispatcher/queue${projectId ? `?${new URLSearchParams({ project_id: projectId }).toString()}` : ''}`),
 
     getDispatcherRuns: (params?: { project_id?: string; status?: string; limit?: number; offset?: number }) => {
       const qs = new URLSearchParams();

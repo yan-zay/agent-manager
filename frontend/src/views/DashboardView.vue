@@ -245,7 +245,7 @@ async function loadDispatcherInfo() {
     const [statusRes, eventsRes, queueRes, runsRes, statsRes, alertsRes] = await Promise.all([
       api.getDispatcherStatus(),
       api.getDispatcherEvents({ limit: 5 }),
-      api.getDispatcherQueue(projectsStore.currentProjectId || 'ZTSB'),
+      api.getDispatcherQueue(projectsStore.currentProjectId || undefined),
       api.getDispatcherRuns({ limit: 1 }),
       api.getGitHubStats(),
       api.getAlertSummary(projectsStore.currentProjectId || undefined),

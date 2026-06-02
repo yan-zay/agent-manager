@@ -1,6 +1,6 @@
 // Dispatcher loop — main D-dispatcher orchestration
 
-import { emitDispatcherEvent, getRecentEvents, clearRingBuffer } from './dispatcher-events';
+import { emitDispatcherEvent, getRecentDispatcherEvents, clearRingBuffer } from './dispatcher-events';
 import { acquireLock, releaseLock, getLockState, checkLockInDb } from './dispatcher-lock';
 import { syncGitHubIssuesToMySQL } from './github-sync-service';
 import { syncLabelsToGitHub } from './label-sync-service';
