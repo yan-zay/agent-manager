@@ -1,5 +1,12 @@
 import { query, queryOne, execute } from '../db';
 
+export interface ProjectSectionConfig {
+  github_owner: string;
+  github_repo: string;
+  local_repo_path: string;
+  default_branch: string;
+}
+
 export interface DispatcherConfigSection {
   interval_seconds: number;
   dry_run: boolean;
@@ -21,15 +28,33 @@ export interface GitHubConfigSection {
   retry_backoff_ms: number;
 }
 
+export interface ServicesConfigSection {
+  github_sync: boolean;
+  label_sync: boolean;
+  claim_recovery: boolean;
+  changes_recovery: boolean;
+  merge_sync: boolean;
+  worker_supervisor: boolean;
+}
+
+export interface AlertsConfigSection {
+  stuck_issue_threshold_minutes: number;
+  heartbeat_timeout_minutes: number;
+  max_open_alerts: number;
+}
+
 export interface SafetyConfigSection {
   require_manual_start: boolean;
   allow_real_run: boolean;
 }
 
 export interface ProjectConfig {
+  project: ProjectSectionConfig;
   dispatcher: DispatcherConfigSection;
   workers: WorkersConfigSection;
   github: GitHubConfigSection;
+  services: ServicesConfigSection;
+  alerts: AlertsConfigSection;
   safety: SafetyConfigSection;
 }
 
@@ -45,6 +70,12 @@ interface ProjectConfigRow {
 
 export function getDefaultConfig(): ProjectConfig {
   return {
+    project: {
+      github_owner: '',
+      github_repo: '',
+      local_repo_path: '',
+      default_branch: 'master',
+    },
     dispatcher: {
       interval_seconds: 30,
       dry_run: false,
@@ -62,6 +93,19 @@ export function getDefaultConfig(): ProjectConfig {
       rate_limit_threshold: 100,
       retry_max: 2,
       retry_backoff_ms: 500,
+    },
+    services: {
+      github_sync: true,
+      label_sync: true,
+      claim_recovery: true,
+      changes_recovery: true,
+      merge_sync: true,
+      worker_supervisor: true,
+    },
+    alerts: {
+      stuck_issue_threshold_minutes: 60,
+      heartbeat_timeout_minutes: 5,
+      max_open_alerts: 100,
     },
     safety: {
       require_manual_start: true,
@@ -91,9 +135,12 @@ export async function getEffectiveConfig(projectId: string): Promise<ProjectConf
 
 function mergeConfig(base: ProjectConfig, override: Partial<ProjectConfig>): ProjectConfig {
   return {
+    project: { ...base.project, ...(override.project || {}) },
     dispatcher: { ...base.dispatcher, ...(override.dispatcher || {}) },
     workers: { ...base.workers, ...(override.workers || {}) },
     github: { ...base.github, ...(override.github || {}) },
+    services: { ...base.services, ...(override.services || {}) },
+    alerts: { ...base.alerts, ...(override.alerts || {}) },
     safety: { ...base.safety, ...(override.safety || {}) },
   };
 }
@@ -106,6 +153,25 @@ export function validateProjectConfig(config: unknown): { valid: boolean; errors
   }
 
   const c = config as Record<string, unknown>;
+
+  // Validate project section
+  if (c.project && typeof c.project === 'object') {
+    const p = c.project as Record<string, unknown>;
+    if (p.github_owner !== undefined && typeof p.github_owner !== 'string') {
+      errors.push('project.github_owner must be a string');
+    }
+    if (p.github_repo !== undefined && typeof p.github_repo !== 'string') {
+      errors.push('project.github_repo must be a string');
+    }
+    if (p.local_repo_path !== undefined && typeof p.local_repo_path !== 'string') {
+      errors.push('project.local_repo_path must be a string');
+    }
+    if (p.default_branch !== undefined && typeof p.default_branch !== 'string') {
+      errors.push('project.default_branch must be a string');
+    }
+  } else if (c.project !== undefined) {
+    errors.push('project must be an object');
+  }
 
   // Validate dispatcher section
   if (c.dispatcher && typeof c.dispatcher === 'object') {
@@ -200,6 +266,47 @@ export function validateProjectConfig(config: unknown): { valid: boolean; errors
     errors.push('github must be an object');
   }
 
+  // Validate services section
+  if (c.services && typeof c.services === 'object') {
+    const s = c.services as Record<string, unknown>;
+    const serviceKeys = ['github_sync', 'label_sync', 'claim_recovery', 'changes_recovery', 'merge_sync', 'worker_supervisor'];
+    for (const key of serviceKeys) {
+      if (s[key] !== undefined && typeof s[key] !== 'boolean') {
+        errors.push(`services.${key} must be a boolean`);
+      }
+    }
+  } else if (c.services !== undefined) {
+    errors.push('services must be an object');
+  }
+
+  // Validate alerts section
+  if (c.alerts && typeof c.alerts === 'object') {
+    const a = c.alerts as Record<string, unknown>;
+    if (a.stuck_issue_threshold_minutes !== undefined) {
+      if (typeof a.stuck_issue_threshold_minutes !== 'number' || !Number.isInteger(a.stuck_issue_threshold_minutes)) {
+        errors.push('alerts.stuck_issue_threshold_minutes must be an integer');
+      } else if (a.stuck_issue_threshold_minutes < 5 || a.stuck_issue_threshold_minutes > 1440) {
+        errors.push('alerts.stuck_issue_threshold_minutes must be between 5 and 1440');
+      }
+    }
+    if (a.heartbeat_timeout_minutes !== undefined) {
+      if (typeof a.heartbeat_timeout_minutes !== 'number' || !Number.isInteger(a.heartbeat_timeout_minutes)) {
+        errors.push('alerts.heartbeat_timeout_minutes must be an integer');
+      } else if (a.heartbeat_timeout_minutes < 1 || a.heartbeat_timeout_minutes > 60) {
+        errors.push('alerts.heartbeat_timeout_minutes must be between 1 and 60');
+      }
+    }
+    if (a.max_open_alerts !== undefined) {
+      if (typeof a.max_open_alerts !== 'number' || !Number.isInteger(a.max_open_alerts)) {
+        errors.push('alerts.max_open_alerts must be an integer');
+      } else if (a.max_open_alerts < 10 || a.max_open_alerts > 1000) {
+        errors.push('alerts.max_open_alerts must be between 10 and 1000');
+      }
+    }
+  } else if (c.alerts !== undefined) {
+    errors.push('alerts must be an object');
+  }
+
   // Validate safety section
   if (c.safety && typeof c.safety === 'object') {
     const s = c.safety as Record<string, unknown>;
@@ -238,4 +345,24 @@ export async function resetProjectConfig(projectId: string): Promise<void> {
     'DELETE FROM project_configs WHERE project_id = ?',
     [projectId]
   );
+}
+
+export async function listProjectConfigs(): Promise<Array<{ project_id: string; config: ProjectConfig }>> {
+  const rows = await query<ProjectConfigRow>(
+    'SELECT project_id, config_json FROM project_configs ORDER BY project_id'
+  );
+  return rows.map(row => {
+    let config: ProjectConfig;
+    try {
+      config = JSON.parse(row.config_json) as ProjectConfig;
+    } catch {
+      config = getDefaultConfig();
+    }
+    return { project_id: row.project_id, config };
+  });
+}
+
+export async function exportProjectConfig(projectId: string): Promise<string> {
+  const config = await getEffectiveConfig(projectId);
+  return JSON.stringify(config, null, 2);
 }

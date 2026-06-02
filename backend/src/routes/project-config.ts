@@ -8,10 +8,22 @@ import {
   validateProjectConfig,
   updateProjectConfig,
   resetProjectConfig,
+  listProjectConfigs,
+  exportProjectConfig,
 } from '../services/project-config-service';
 import type { ProjectConfig } from '../services/project-config-service';
 
 export const projectConfigRouter = Router();
+
+// GET /api/v1/projects/configs — list all project configs
+projectConfigRouter.get('/configs', async (_req, res, next) => {
+  try {
+    const configs = await listProjectConfigs();
+    res.json(success(configs));
+  } catch (err) {
+    next(err);
+  }
+});
 
 // GET /api/v1/projects/:projectId/config
 projectConfigRouter.get('/:projectId/config', async (req, res, next) => {
@@ -31,6 +43,19 @@ projectConfigRouter.get('/:projectId/config/effective', async (req, res, next) =
     const { projectId } = req.params;
     const config = await getEffectiveConfig(projectId);
     res.json(success(config));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/projects/:projectId/config/export — export config as JSON string
+projectConfigRouter.get('/:projectId/config/export', async (req, res, next) => {
+  try {
+    const { projectId } = req.params;
+    const json = await exportProjectConfig(projectId);
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="${projectId}-config.json"`);
+    res.send(json);
   } catch (err) {
     next(err);
   }

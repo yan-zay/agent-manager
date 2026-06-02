@@ -1,7 +1,7 @@
 <template>
   <div>
     <div class="page-header">
-      <h1>Dispatcher Settings</h1>
+      <h1>Project Configuration Center</h1>
       <n-space>
         <n-button @click="$router.push('/settings')">Back to Settings</n-button>
       </n-space>
@@ -21,6 +21,35 @@
       <n-alert v-if="saveSuccess" type="success" style="margin-bottom:16px" closable @close="saveSuccess = false">
         Configuration saved successfully.
       </n-alert>
+
+      <!-- Project Selector -->
+      <n-card title="Project" size="small" style="margin-bottom:16px">
+        <n-space align="center" style="margin-bottom:12px">
+          <n-select
+            v-model:value="selectedProjectId"
+            :options="projectOptions"
+            placeholder="Select a project"
+            style="width:300px"
+            @update:value="handleProjectChange"
+          />
+          <n-button type="primary" @click="handleAddProject">Add Project</n-button>
+        </n-space>
+
+        <n-form label-placement="left" label-width="180">
+          <n-form-item label="GitHub Owner">
+            <n-input v-model:value="config.project.github_owner" placeholder="e.g., yan-zay" style="width:300px" />
+          </n-form-item>
+          <n-form-item label="GitHub Repo">
+            <n-input v-model:value="config.project.github_repo" placeholder="e.g., zay-test-spring-boot" style="width:300px" />
+          </n-form-item>
+          <n-form-item label="Local Repo Path">
+            <n-input v-model:value="config.project.local_repo_path" placeholder="e.g., D:/WorkSpace/github/zay-test-spring-boot" style="width:400px" />
+          </n-form-item>
+          <n-form-item label="Default Branch">
+            <n-input v-model:value="config.project.default_branch" placeholder="master" style="width:200px" />
+          </n-form-item>
+        </n-form>
+      </n-card>
 
       <!-- Dispatcher Section -->
       <n-card title="Dispatcher" size="small" style="margin-bottom:16px">
@@ -76,6 +105,46 @@
         </n-form>
       </n-card>
 
+      <!-- Services Section -->
+      <n-card title="Services" size="small" style="margin-bottom:16px">
+        <n-text depth="3" style="display:block;margin-bottom:12px">Toggle which dispatcher services are active for this project.</n-text>
+        <n-form label-placement="left" label-width="200">
+          <n-form-item label="GitHub Issue Sync">
+            <n-switch v-model:value="config.services.github_sync" />
+          </n-form-item>
+          <n-form-item label="Label Sync">
+            <n-switch v-model:value="config.services.label_sync" />
+          </n-form-item>
+          <n-form-item label="Claim Recovery">
+            <n-switch v-model:value="config.services.claim_recovery" />
+          </n-form-item>
+          <n-form-item label="Changes Recovery">
+            <n-switch v-model:value="config.services.changes_recovery" />
+          </n-form-item>
+          <n-form-item label="Merge Sync">
+            <n-switch v-model:value="config.services.merge_sync" />
+          </n-form-item>
+          <n-form-item label="Worker Supervisor">
+            <n-switch v-model:value="config.services.worker_supervisor" />
+          </n-form-item>
+        </n-form>
+      </n-card>
+
+      <!-- Alerts Section -->
+      <n-card title="Alerts" size="small" style="margin-bottom:16px">
+        <n-form label-placement="left" label-width="240">
+          <n-form-item label="Stuck Issue Threshold (min)">
+            <n-input-number v-model:value="config.alerts.stuck_issue_threshold_minutes" :min="5" :max="1440" style="width:200px" />
+          </n-form-item>
+          <n-form-item label="Heartbeat Timeout (min)">
+            <n-input-number v-model:value="config.alerts.heartbeat_timeout_minutes" :min="1" :max="60" style="width:200px" />
+          </n-form-item>
+          <n-form-item label="Max Open Alerts">
+            <n-input-number v-model:value="config.alerts.max_open_alerts" :min="10" :max="1000" style="width:200px" />
+          </n-form-item>
+        </n-form>
+      </n-card>
+
       <!-- Safety Section -->
       <n-card title="Safety" size="small" style="margin-bottom:16px">
         <n-form label-placement="left" label-width="180">
@@ -89,47 +158,123 @@
       </n-card>
 
       <!-- Action Buttons -->
-      <n-space>
+      <n-space style="margin-bottom:16px">
         <n-button type="info" :loading="validating" @click="handleValidate">Validate</n-button>
-        <n-button type="primary" :loading="saving" @click="handleSave">Save</n-button>
+        <n-button type="primary" :loading="saving" :disabled="validationErrors.length > 0" @click="handleSave">Save</n-button>
         <n-button type="warning" :loading="resetting" @click="handleReset">Reset to Defaults</n-button>
+        <n-button @click="handleExport">Export JSON</n-button>
+        <n-button @click="showEffectiveConfig = !showEffectiveConfig">
+          {{ showEffectiveConfig ? 'Hide' : 'Show' }} Effective Config
+        </n-button>
       </n-space>
+
+      <!-- Effective Config Viewer -->
+      <n-card v-if="showEffectiveConfig" title="Effective Config (merged with defaults)" size="small" style="margin-bottom:16px">
+        <n-spin :show="loadingEffective">
+          <n-code :code="effectiveConfigJson" language="json" />
+        </n-spin>
+      </n-card>
+
+      <!-- Saved Projects List -->
+      <n-card title="Saved Configurations" size="small" style="margin-bottom:16px">
+        <n-data-table
+          :columns="savedColumns"
+          :data="savedConfigs"
+          :bordered="false"
+          size="small"
+          max-height="300"
+        />
+      </n-card>
     </n-spin>
+
+    <!-- Add Project Modal -->
+    <n-modal v-model:show="showAddModal" preset="dialog" title="Add New Project" positive-text="Create" negative-text="Cancel" @positive-click="confirmAddProject">
+      <n-form label-placement="left" label-width="120">
+        <n-form-item label="Project ID">
+          <n-input v-model:value="newProjectId" placeholder="e.g., my-project" />
+        </n-form-item>
+      </n-form>
+    </n-modal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useApi } from '../composables/useApi';
 import { useProjectsStore } from '../stores/projects';
+import type { DataTableColumns } from 'naive-ui';
 
-interface ProjectConfig {
-  dispatcher: {
-    interval_seconds: number;
-    dry_run: boolean;
-    auto_start: boolean;
-  };
-  workers: {
-    b_count: number;
-    c_count: number;
-    claim_ttl_seconds: number;
-    max_attempts: number;
-    restart_on_crash: boolean;
-    max_restart_attempts: number;
-  };
-  github: {
-    rate_limit_threshold: number;
-    retry_max: number;
-    retry_backoff_ms: number;
-  };
-  safety: {
-    require_manual_start: boolean;
-    allow_real_run: boolean;
-  };
+interface ProjectSectionConfig {
+  github_owner: string;
+  github_repo: string;
+  local_repo_path: string;
+  default_branch: string;
 }
 
-function createDefaultConfig(): ProjectConfig {
+interface DispatcherSectionConfig {
+  interval_seconds: number;
+  dry_run: boolean;
+  auto_start: boolean;
+}
+
+interface WorkersSectionConfig {
+  b_count: number;
+  c_count: number;
+  claim_ttl_seconds: number;
+  max_attempts: number;
+  restart_on_crash: boolean;
+  max_restart_attempts: number;
+}
+
+interface GitHubSectionConfig {
+  rate_limit_threshold: number;
+  retry_max: number;
+  retry_backoff_ms: number;
+}
+
+interface ServicesSectionConfig {
+  github_sync: boolean;
+  label_sync: boolean;
+  claim_recovery: boolean;
+  changes_recovery: boolean;
+  merge_sync: boolean;
+  worker_supervisor: boolean;
+}
+
+interface AlertsSectionConfig {
+  stuck_issue_threshold_minutes: number;
+  heartbeat_timeout_minutes: number;
+  max_open_alerts: number;
+}
+
+interface SafetySectionConfig {
+  require_manual_start: boolean;
+  allow_real_run: boolean;
+}
+
+interface FullProjectConfig {
+  project: ProjectSectionConfig;
+  dispatcher: DispatcherSectionConfig;
+  workers: WorkersSectionConfig;
+  github: GitHubSectionConfig;
+  services: ServicesSectionConfig;
+  alerts: AlertsSectionConfig;
+  safety: SafetySectionConfig;
+}
+
+interface SavedConfigRow {
+  project_id: string;
+  config: FullProjectConfig;
+}
+
+function createDefaultConfig(): FullProjectConfig {
   return {
+    project: {
+      github_owner: '',
+      github_repo: '',
+      local_repo_path: '',
+      default_branch: 'master',
+    },
     dispatcher: {
       interval_seconds: 30,
       dry_run: false,
@@ -148,6 +293,19 @@ function createDefaultConfig(): ProjectConfig {
       retry_max: 2,
       retry_backoff_ms: 500,
     },
+    services: {
+      github_sync: true,
+      label_sync: true,
+      claim_recovery: true,
+      changes_recovery: true,
+      merge_sync: true,
+      worker_supervisor: true,
+    },
+    alerts: {
+      stuck_issue_threshold_minutes: 60,
+      heartbeat_timeout_minutes: 5,
+      max_open_alerts: 100,
+    },
     safety: {
       require_manual_start: true,
       allow_real_run: true,
@@ -157,7 +315,6 @@ function createDefaultConfig(): ProjectConfig {
 
 const api = useApi();
 const projectsStore = useProjectsStore();
-const PROJECT_ID = computed(() => projectsStore.currentProjectId);
 
 const loading = ref(false);
 const saving = ref(false);
@@ -166,33 +323,100 @@ const resetting = ref(false);
 const pageError = ref<string | null>(null);
 const validationErrors = ref<string[]>([]);
 const saveSuccess = ref(false);
+const showEffectiveConfig = ref(false);
+const loadingEffective = ref(false);
+const effectiveConfigJson = ref('');
+const showAddModal = ref(false);
+const newProjectId = ref('');
+const savedConfigs = ref<SavedConfigRow[]>([]);
 
-const config = reactive<ProjectConfig>(createDefaultConfig());
+const selectedProjectId = ref(projectsStore.currentProjectId || '');
 
-function applyConfig(data: ProjectConfig) {
-  config.dispatcher.interval_seconds = data.dispatcher.interval_seconds;
-  config.dispatcher.dry_run = data.dispatcher.dry_run;
-  config.dispatcher.auto_start = data.dispatcher.auto_start;
-  config.workers.b_count = data.workers.b_count;
-  config.workers.c_count = data.workers.c_count;
-  config.workers.claim_ttl_seconds = data.workers.claim_ttl_seconds;
-  config.workers.max_attempts = data.workers.max_attempts;
-  config.workers.restart_on_crash = data.workers.restart_on_crash;
-  config.workers.max_restart_attempts = data.workers.max_restart_attempts;
-  config.github.rate_limit_threshold = data.github.rate_limit_threshold;
-  config.github.retry_max = data.github.retry_max;
-  config.github.retry_backoff_ms = data.github.retry_backoff_ms;
-  config.safety.require_manual_start = data.safety.require_manual_start;
-  config.safety.allow_real_run = data.safety.allow_real_run;
+const projectOptions = computed(() => {
+  const ids = new Set(savedConfigs.value.map(r => r.project_id));
+  // Add current projects store projects too
+  for (const p of projectsStore.projects) {
+    ids.add(p.project_id);
+  }
+  return Array.from(ids).map(id => ({ label: id, value: id }));
+});
+
+const config = reactive<FullProjectConfig>(createDefaultConfig());
+
+const savedColumns: DataTableColumns<SavedConfigRow> = [
+  { title: 'Project ID', key: 'project_id', width: 200 },
+  {
+    title: 'GitHub Repo',
+    key: 'config',
+    width: 250,
+    render: (row) => row.config.project.github_repo || '-',
+  },
+  {
+    title: 'Services',
+    key: 'config',
+    width: 300,
+    render: (row) => {
+      const s = row.config.services;
+      const active = Object.entries(s).filter(([, v]) => v).map(([k]) => k);
+      return active.length > 0 ? active.join(', ') : 'none';
+    },
+  },
+  {
+    title: 'Actions',
+    key: 'actions',
+    width: 120,
+    render: (row) => row.project_id,
+  },
+];
+
+function applyConfig(data: FullProjectConfig) {
+  const defaults = createDefaultConfig();
+  const merged = {
+    project: { ...defaults.project, ...(data.project || {}) },
+    dispatcher: { ...defaults.dispatcher, ...(data.dispatcher || {}) },
+    workers: { ...defaults.workers, ...(data.workers || {}) },
+    github: { ...defaults.github, ...(data.github || {}) },
+    services: { ...defaults.services, ...(data.services || {}) },
+    alerts: { ...defaults.alerts, ...(data.alerts || {}) },
+    safety: { ...defaults.safety, ...(data.safety || {}) },
+  };
+  Object.assign(config.project, merged.project);
+  Object.assign(config.dispatcher, merged.dispatcher);
+  Object.assign(config.workers, merged.workers);
+  Object.assign(config.github, merged.github);
+  Object.assign(config.services, merged.services);
+  Object.assign(config.alerts, merged.alerts);
+  Object.assign(config.safety, merged.safety);
+}
+
+function handleProjectChange(projectId: string) {
+  selectedProjectId.value = projectId;
+  projectsStore.setCurrentProjectId(projectId);
+  loadConfig();
+}
+
+function handleAddProject() {
+  newProjectId.value = '';
+  showAddModal.value = true;
+}
+
+function confirmAddProject() {
+  const id = newProjectId.value.trim();
+  if (!id) return;
+  selectedProjectId.value = id;
+  projectsStore.setCurrentProjectId(id);
+  applyConfig(createDefaultConfig());
+  showAddModal.value = false;
 }
 
 async function loadConfig() {
+  if (!selectedProjectId.value) return;
   loading.value = true;
   pageError.value = null;
   try {
-    const res = await api.getProjectConfig(PROJECT_ID.value);
+    const res = await api.getProjectConfig(selectedProjectId.value);
     if (res.success && res.data) {
-      applyConfig(res.data as ProjectConfig);
+      applyConfig(res.data as FullProjectConfig);
     } else {
       pageError.value = res.error || 'Failed to load config';
     }
@@ -203,19 +427,24 @@ async function loadConfig() {
   }
 }
 
+async function loadSavedConfigs() {
+  try {
+    const res = await api.listProjectConfigs();
+    if (res.success && Array.isArray(res.data)) {
+      savedConfigs.value = res.data as SavedConfigRow[];
+    }
+  } catch { /* non-fatal */ }
+}
+
 async function handleValidate() {
   validating.value = true;
   validationErrors.value = [];
   pageError.value = null;
   try {
-    const res = await api.validateProjectConfig(PROJECT_ID.value, config);
+    const res = await api.validateProjectConfig(selectedProjectId.value, config);
     if (res.success && res.data) {
       const result = res.data as { valid: boolean; errors: string[] };
-      if (result.valid) {
-        validationErrors.value = [];
-      } else {
-        validationErrors.value = result.errors;
-      }
+      validationErrors.value = result.valid ? [] : result.errors;
     } else {
       pageError.value = res.error || 'Validation request failed';
     }
@@ -232,9 +461,10 @@ async function handleSave() {
   pageError.value = null;
   saveSuccess.value = false;
   try {
-    const res = await api.updateProjectConfig(PROJECT_ID.value, config);
+    const res = await api.updateProjectConfig(selectedProjectId.value, config);
     if (res.success) {
       saveSuccess.value = true;
+      await loadSavedConfigs();
     } else {
       pageError.value = res.error || 'Failed to save config';
     }
@@ -251,10 +481,11 @@ async function handleReset() {
   pageError.value = null;
   saveSuccess.value = false;
   try {
-    const res = await api.resetProjectConfig(PROJECT_ID.value);
+    const res = await api.resetProjectConfig(selectedProjectId.value);
     if (res.success && res.data) {
-      applyConfig(res.data as ProjectConfig);
+      applyConfig(res.data as FullProjectConfig);
       saveSuccess.value = true;
+      await loadSavedConfigs();
     } else {
       pageError.value = res.error || 'Failed to reset config';
     }
@@ -265,5 +496,34 @@ async function handleReset() {
   }
 }
 
-onMounted(loadConfig);
+function handleExport() {
+  const url = api.exportProjectConfigUrl(selectedProjectId.value);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${selectedProjectId.value}-config.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+watch(showEffectiveConfig, async (show) => {
+  if (!show || !selectedProjectId.value) return;
+  loadingEffective.value = true;
+  try {
+    const res = await api.getEffectiveProjectConfig(selectedProjectId.value);
+    if (res.success && res.data) {
+      effectiveConfigJson.value = JSON.stringify(res.data, null, 2);
+    }
+  } catch { /* non-fatal */ } finally {
+    loadingEffective.value = false;
+  }
+});
+
+onMounted(async () => {
+  await projectsStore.loadProjects();
+  if (selectedProjectId.value) {
+    await loadConfig();
+  }
+  await loadSavedConfigs();
+});
 </script>

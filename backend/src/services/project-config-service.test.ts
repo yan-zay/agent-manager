@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import { getDefaultConfig, validateProjectConfig } from './project-config-service';
 
 describe('getDefaultConfig', () => {
+  it('returns expected project defaults', () => {
+    const config = getDefaultConfig();
+    assert.equal(config.project.github_owner, '');
+    assert.equal(config.project.github_repo, '');
+    assert.equal(config.project.local_repo_path, '');
+    assert.equal(config.project.default_branch, 'master');
+  });
+
   it('returns expected dispatcher defaults', () => {
     const config = getDefaultConfig();
     assert.equal(config.dispatcher.interval_seconds, 30);
@@ -27,6 +35,23 @@ describe('getDefaultConfig', () => {
     assert.equal(config.github.retry_backoff_ms, 500);
   });
 
+  it('returns expected services defaults (all enabled)', () => {
+    const config = getDefaultConfig();
+    assert.equal(config.services.github_sync, true);
+    assert.equal(config.services.label_sync, true);
+    assert.equal(config.services.claim_recovery, true);
+    assert.equal(config.services.changes_recovery, true);
+    assert.equal(config.services.merge_sync, true);
+    assert.equal(config.services.worker_supervisor, true);
+  });
+
+  it('returns expected alerts defaults', () => {
+    const config = getDefaultConfig();
+    assert.equal(config.alerts.stuck_issue_threshold_minutes, 60);
+    assert.equal(config.alerts.heartbeat_timeout_minutes, 5);
+    assert.equal(config.alerts.max_open_alerts, 100);
+  });
+
   it('returns expected safety defaults', () => {
     const config = getDefaultConfig();
     assert.equal(config.safety.require_manual_start, true);
@@ -38,6 +63,8 @@ describe('getDefaultConfig', () => {
     const b = getDefaultConfig();
     assert.notEqual(a, b);
     assert.notEqual(a.dispatcher, b.dispatcher);
+    assert.notEqual(a.services, b.services);
+    assert.notEqual(a.alerts, b.alerts);
   });
 });
 
@@ -70,6 +97,27 @@ describe('validateProjectConfig', () => {
     assert.equal(result.valid, false);
   });
 
+  // --- project section ---
+  it('rejects non-string github_owner', () => {
+    const result = validateProjectConfig({ project: { github_owner: 123 } });
+    assert.equal(result.valid, false);
+    assert.ok(result.errors.some(e => e.includes('github_owner')));
+  });
+
+  it('accepts valid project section', () => {
+    const result = validateProjectConfig({
+      project: { github_owner: 'yan-zay', github_repo: 'test-repo', local_repo_path: '/path', default_branch: 'main' },
+    });
+    assert.equal(result.valid, true);
+  });
+
+  it('rejects project that is not an object', () => {
+    const result = validateProjectConfig({ project: 'bad' });
+    assert.equal(result.valid, false);
+    assert.ok(result.errors.some(e => e.includes('project must be an object')));
+  });
+
+  // --- dispatcher section ---
   it('rejects interval_seconds below 5', () => {
     const result = validateProjectConfig({ dispatcher: { interval_seconds: 4 } });
     assert.equal(result.valid, false);
@@ -110,6 +158,7 @@ describe('validateProjectConfig', () => {
     assert.ok(result.errors.some(e => e.includes('dispatcher must be an object')));
   });
 
+  // --- workers section ---
   it('rejects b_count above 10', () => {
     const result = validateProjectConfig({ workers: { b_count: 11 } });
     assert.equal(result.valid, false);
@@ -172,6 +221,7 @@ describe('validateProjectConfig', () => {
     assert.ok(result.errors.some(e => e.includes('workers must be an object')));
   });
 
+  // --- github section ---
   it('rejects rate_limit_threshold below 10', () => {
     const result = validateProjectConfig({ github: { rate_limit_threshold: 9 } });
     assert.equal(result.valid, false);
@@ -202,6 +252,72 @@ describe('validateProjectConfig', () => {
     assert.equal(result.valid, false);
   });
 
+  // --- services section ---
+  it('accepts valid services config', () => {
+    const result = validateProjectConfig({
+      services: { github_sync: true, label_sync: false, claim_recovery: true, changes_recovery: false, merge_sync: true, worker_supervisor: false },
+    });
+    assert.equal(result.valid, true);
+  });
+
+  it('rejects non-boolean service toggle', () => {
+    const result = validateProjectConfig({ services: { github_sync: 'yes' } });
+    assert.equal(result.valid, false);
+    assert.ok(result.errors.some(e => e.includes('services.github_sync')));
+  });
+
+  it('rejects services that is not an object', () => {
+    const result = validateProjectConfig({ services: 'bad' });
+    assert.equal(result.valid, false);
+    assert.ok(result.errors.some(e => e.includes('services must be an object')));
+  });
+
+  // --- alerts section ---
+  it('accepts valid alerts config', () => {
+    const result = validateProjectConfig({
+      alerts: { stuck_issue_threshold_minutes: 30, heartbeat_timeout_minutes: 10, max_open_alerts: 50 },
+    });
+    assert.equal(result.valid, true);
+  });
+
+  it('rejects stuck_issue_threshold_minutes below 5', () => {
+    const result = validateProjectConfig({ alerts: { stuck_issue_threshold_minutes: 4 } });
+    assert.equal(result.valid, false);
+    assert.ok(result.errors.some(e => e.includes('stuck_issue_threshold_minutes')));
+  });
+
+  it('rejects stuck_issue_threshold_minutes above 1440', () => {
+    const result = validateProjectConfig({ alerts: { stuck_issue_threshold_minutes: 1441 } });
+    assert.equal(result.valid, false);
+  });
+
+  it('rejects heartbeat_timeout_minutes below 1', () => {
+    const result = validateProjectConfig({ alerts: { heartbeat_timeout_minutes: 0 } });
+    assert.equal(result.valid, false);
+  });
+
+  it('rejects heartbeat_timeout_minutes above 60', () => {
+    const result = validateProjectConfig({ alerts: { heartbeat_timeout_minutes: 61 } });
+    assert.equal(result.valid, false);
+  });
+
+  it('rejects max_open_alerts below 10', () => {
+    const result = validateProjectConfig({ alerts: { max_open_alerts: 9 } });
+    assert.equal(result.valid, false);
+  });
+
+  it('rejects max_open_alerts above 1000', () => {
+    const result = validateProjectConfig({ alerts: { max_open_alerts: 1001 } });
+    assert.equal(result.valid, false);
+  });
+
+  it('rejects alerts that is not an object', () => {
+    const result = validateProjectConfig({ alerts: 42 });
+    assert.equal(result.valid, false);
+    assert.ok(result.errors.some(e => e.includes('alerts must be an object')));
+  });
+
+  // --- safety section ---
   it('rejects non-boolean require_manual_start', () => {
     const result = validateProjectConfig({ safety: { require_manual_start: 0 } });
     assert.equal(result.valid, false);
@@ -215,8 +331,10 @@ describe('validateProjectConfig', () => {
   it('rejects safety that is not an object', () => {
     const result = validateProjectConfig({ safety: 'bad' });
     assert.equal(result.valid, false);
+    assert.ok(result.errors.some(e => e.includes('safety must be an object')));
   });
 
+  // --- multiple errors ---
   it('collects multiple errors', () => {
     const result = validateProjectConfig({
       dispatcher: { interval_seconds: 1 },
