@@ -30,19 +30,42 @@
     </n-space>
 
     <!-- Filters -->
-    <n-space :size="12" style="margin-bottom: 16px" align="center">
-      <n-radio-group v-model:value="roleFilter" size="small">
-        <n-radio-button value="all">All</n-radio-button>
-        <n-radio-button value="A">A ({{ roleCounts.A }})</n-radio-button>
-        <n-radio-button value="B">B ({{ roleCounts.B }})</n-radio-button>
-        <n-radio-button value="C">C ({{ roleCounts.C }})</n-radio-button>
-        <n-radio-button value="D">D ({{ roleCounts.D }})</n-radio-button>
-      </n-radio-group>
-      <n-switch v-model:value="showStopped">
-        <template #checked>Show all</template>
-        <template #unchecked>Active only</template>
-      </n-switch>
-    </n-space>
+    <div class="filter-bar">
+      <n-space :size="12" align="center">
+        <n-radio-group v-model:value="roleFilter" size="small">
+          <n-radio-button value="all">All</n-radio-button>
+          <n-radio-button value="A">A ({{ roleCounts.A }})</n-radio-button>
+          <n-radio-button value="B">B ({{ roleCounts.B }})</n-radio-button>
+          <n-radio-button value="C">C ({{ roleCounts.C }})</n-radio-button>
+          <n-radio-button value="D">D ({{ roleCounts.D }})</n-radio-button>
+        </n-radio-group>
+        <n-switch v-model:value="showStopped">
+          <template #checked>Show all</template>
+          <template #unchecked>Active only</template>
+        </n-switch>
+      </n-space>
+      <n-space :size="8" align="center">
+        <template v-if="!selectionMode">
+          <n-button type="error" size="small" @click="enterSelectionMode">
+            🗑 Batch Delete
+          </n-button>
+        </template>
+        <template v-else>
+          <n-button size="small" @click="selectStopped" :disabled="filteredStoppedCount === 0">
+            {{ allStoppedSelected ? '☐ Deselect Stopped' : '☑ Select Stopped' }} ({{ filteredStoppedCount }})
+          </n-button>
+          <n-popconfirm @positive-click="bulkDeleteSelected" :disabled="selectedIds.size === 0">
+            <template #trigger>
+              <n-button type="error" size="small" :loading="bulkDeleting" :disabled="selectedIds.size === 0">
+                🗑 Batch Delete ({{ selectedIds.size }})
+              </n-button>
+            </template>
+            Delete {{ selectedIds.size }} worker(s)? This will remove them and clean up all files.
+          </n-popconfirm>
+          <n-button size="small" @click="exitSelectionMode">Cancel</n-button>
+        </template>
+      </n-space>
+    </div>
 
     <n-spin :show="store.isLoading">
       <div v-if="store.error">
@@ -65,6 +88,7 @@
             <template #header>
               <div class="worker-header">
                 <div class="worker-header-left">
+                  <n-checkbox v-if="selectionMode" :checked="selectedIds.has(w.workerId)" @update:checked="toggleSelect(w.workerId)" size="small" />
                   <span class="worker-id">{{ w.workerId }}</span>
                   <n-tag :bordered="false" size="tiny" :type="roleColor(w.role)">
                     {{ roleLabel(w.role) }}
@@ -173,6 +197,11 @@ const recoveringId = ref<string | null>(null);
 const deletingId = ref<string | null>(null);
 const healthIssues = ref<{ worker_id: string; issue_type: string; message: string }[]>([]);
 
+// Bulk selection
+const selectionMode = ref(false);
+const selectedIds = reactive(new Set<string>());
+const bulkDeleting = ref(false);
+
 // Logs state: tracks expanded panels and loaded log data per worker
 const expandedLogs = reactive<Record<string, string[]>>({});
 const workerLogs = reactive<Record<string, { loading: boolean; lines: string[]; file?: string }>>({});
@@ -201,6 +230,15 @@ const filteredWorkers = computed(() => {
     return list.filter(w => w.status !== 'stopped');
   }
   return list;
+});
+
+const filteredStoppedCount = computed(() =>
+  filteredWorkers.value.filter(w => w.status === 'stopped').length
+);
+
+const allStoppedSelected = computed(() => {
+  const stopped = filteredWorkers.value.filter(w => w.status === 'stopped');
+  return stopped.length > 0 && stopped.every(w => selectedIds.has(w.workerId));
 });
 
 function formatTime(t: string) {
@@ -331,6 +369,62 @@ async function deleteWorker(workerId: string) {
   }
 }
 
+function toggleSelect(workerId: string) {
+  if (selectedIds.has(workerId)) {
+    selectedIds.delete(workerId);
+  } else {
+    selectedIds.add(workerId);
+  }
+}
+
+function enterSelectionMode() {
+  selectionMode.value = true;
+  showStopped.value = true;
+}
+
+function exitSelectionMode() {
+  selectionMode.value = false;
+  selectedIds.clear();
+}
+
+function selectStopped() {
+  const stoppedInView = filteredWorkers.value.filter(w => w.status === 'stopped');
+  const allSelected = stoppedInView.length > 0 && stoppedInView.every(w => selectedIds.has(w.workerId));
+
+  if (allSelected) {
+    // Already all selected — deselect them
+    for (const w of stoppedInView) {
+      selectedIds.delete(w.workerId);
+    }
+  } else {
+    // Select all stopped in current view
+    for (const w of stoppedInView) {
+      selectedIds.add(w.workerId);
+    }
+  }
+}
+
+async function bulkDeleteSelected() {
+  if (selectedIds.size === 0) return;
+  bulkDeleting.value = true;
+  try {
+    const res = await api.batchDeleteWorkers(Array.from(selectedIds));
+    if (res.success) {
+      const data = res.data as { deleted: string[]; failed: Array<{ id: string; error: string }>; total: number };
+      if (data.deleted.length > 0) message.success(`Deleted ${data.deleted.length} worker(s)`);
+      if (data.failed.length > 0) message.error(`Failed to delete ${data.failed.length}: ${data.failed.map(f => f.id).join(', ')}`);
+    } else {
+      message.error(res.error || 'Batch delete failed');
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : 'Batch delete failed');
+  }
+  selectedIds.clear();
+  selectionMode.value = false;
+  bulkDeleting.value = false;
+  await store.loadWorkers();
+}
+
 function getWorkerHealthStatus(workerId: string): string | null {
   const issue = healthIssues.value.find(h => h.worker_id === workerId);
   return issue ? issue.issue_type : 'healthy';
@@ -437,6 +531,13 @@ onUnmounted(() => {
   text-align: center;
   padding: 48px 0;
   color: #999;
+}
+
+.filter-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
 }
 .empty-state .icon {
   font-size: 48px;

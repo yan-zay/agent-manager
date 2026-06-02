@@ -33,8 +33,8 @@ export async function scanWorkerHeartbeats(): Promise<WorkerHeartbeat[]> {
     try {
       const raw = await fs.promises.readFile(path.join(PATHS.workerStatusDir, file), 'utf-8');
       const data = JSON.parse(raw);
-      // Extract worker ID: "B-54.claude.json" → "B-54", "B-54.json" → "B-54"
-      const workerId = file.replace(/\.claude\.json$/, '').replace(/\.json$/, '');
+      // Extract worker ID: "B-54.claude.json" → "B-54", "B-54.status.json" → "B-54", "B-54.json" → "B-54"
+      const workerId = file.replace(/\.claude\.json$/, '').replace(/\.status\.json$/, '').replace(/\.json$/, '');
       if (seen.has(workerId)) continue;
       seen.add(workerId);
 

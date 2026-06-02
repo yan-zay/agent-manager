@@ -149,6 +149,63 @@ workersRouter.post('/:workerId/recover', async (req: Request, res: Response) => 
   }
 });
 
+// POST /api/v1/workers/batch-delete — bulk delete workers
+workersRouter.post('/batch-delete', async (req: Request, res: Response) => {
+  try {
+    const ids = req.body?.worker_ids;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      res.status(400).json(error('worker_ids must be a non-empty array'));
+      return;
+    }
+    if (ids.length > 100) {
+      res.status(400).json(error('Cannot delete more than 100 workers at once'));
+      return;
+    }
+
+    const managed = await getManagedWorkers();
+    const deleted: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+
+    // Pre-read directory listings once (avoid repeated readdir per worker)
+    const statusDir = PATHS.workerStatusDir;
+    const logsDir = PATHS.logsDir;
+    const statusFiles = fs.existsSync(statusDir) ? await fs.promises.readdir(statusDir) : [];
+    const logFiles = fs.existsSync(logsDir) ? await fs.promises.readdir(logsDir) : [];
+
+    for (const workerId of ids) {
+      try {
+        // Stop if managed
+        if (managed[workerId]) {
+          await stopWorker(workerId);
+        }
+        // Remove from registry
+        await removeWorker(workerId);
+        // Clean up status files
+        for (const f of statusFiles) {
+          if (f === `${workerId}.json` || f === `${workerId}.claude.json` ||
+              f === `${workerId}.status.json` || f === `${workerId}-heartbeat.ps1`) {
+            await fs.promises.unlink(path.join(statusDir, f)).catch(() => {});
+          }
+        }
+        // Clean up log files
+        for (const f of logFiles) {
+          if (f.startsWith(`${workerId}-`) && f.endsWith('.log')) {
+            await fs.promises.unlink(path.join(logsDir, f)).catch(() => {});
+          }
+        }
+        deleted.push(workerId);
+      } catch (err) {
+        failed.push({ id: workerId, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+
+    void publishWorkersChanged().catch(() => {});
+    res.json(success({ deleted, failed, total: ids.length }));
+  } catch (err) {
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
+  }
+});
+
 workersRouter.delete('/:workerId', async (req: Request, res: Response) => {
   try {
     const workerId = req.params.workerId as string;
@@ -161,6 +218,26 @@ workersRouter.delete('/:workerId', async (req: Request, res: Response) => {
 
     // Remove from registry
     await removeWorker(workerId);
+
+    // Clean up heartbeat / status files (best effort)
+    try {
+      const statusDir = PATHS.workerStatusDir;
+      if (fs.existsSync(statusDir)) {
+        const files = await fs.promises.readdir(statusDir);
+        const prefix = `${workerId}`;
+        const matching = files.filter(f =>
+          f === `${prefix}.json` ||
+          f === `${prefix}.claude.json` ||
+          f === `${prefix}.status.json` ||
+          f === `${prefix}-heartbeat.ps1`
+        );
+        for (const f of matching) {
+          await fs.promises.unlink(path.join(statusDir, f)).catch(() => {});
+        }
+      }
+    } catch {
+      // Status cleanup is best-effort
+    }
 
     // Clean up log files (best effort)
     try {
