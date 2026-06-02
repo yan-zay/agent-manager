@@ -12,7 +12,9 @@ export type DispatcherEventCategory =
   | 'worker-supervisor'
   | 'queue'
   | 'lock'
-  | 'error';
+  | 'error'
+  | 'stuck-issue'
+  | 'worker-health';
 
 export interface DispatcherEvent {
   id?: number;
@@ -25,18 +27,33 @@ export interface DispatcherEvent {
   createdAt: string;
 }
 
-export interface DispatcherRun {
-  id?: number;
-  runId: string;
-  projectId: string;
-  status: DispatcherStatus;
-  startedAt: string;
-  stoppedAt?: string;
-  heartbeatAt?: string;
-  ownerPid: number;
-  ownerHost: string;
-  configJson?: Record<string, unknown>;
-  lastError?: string;
+export interface DispatcherRunRecord {
+  id: number;
+  run_id: string;
+  project_id: string;
+  status: 'running' | 'stopped' | 'failed';
+  started_at: string;
+  stopped_at: string | null;
+  duration_ms: number | null;
+  cycle_count: number;
+  action_count: number;
+  error_count: number;
+  stopped_by: string | null;
+  stop_reason: string | null;
+  dry_run: number; // 1=dry-run, 0=real
+  created_at: string;
+}
+
+export interface DispatcherCycleRecord {
+  id: number;
+  run_id: string;
+  cycle_index: number;
+  started_at: string;
+  duration_ms: number | null;
+  actions_taken: number;
+  errors: number;
+  queue_snapshot: unknown;
+  error_details: unknown;
 }
 
 export interface DispatcherConfig {

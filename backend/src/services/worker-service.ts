@@ -1,8 +1,7 @@
-import { ChildProcess } from 'child_process';
 import fs from 'fs';
 import { getDefaultProjectId } from '../config';
 import { PATHS } from '../utils/paths';
-import { spawnPowershell, isProcessAlive, killProcess } from '../utils/powershell';
+import { spawnPowershell, isProcessAlive, killProcess, type SpawnResult } from '../utils/powershell';
 import {
   addWorker, removeWorker, getManagedWorkers,
   getNextWorkerIndex, cleanupDeadWorkers,
@@ -155,7 +154,7 @@ async function getNextAvailableWorkerIndex(role: 'B' | 'C'): Promise<string> {
   return String(maxIndex + 1).padStart(2, '0');
 }
 
-async function waitForWorkerHeartbeat(workerId: string, timeoutMs = 5000): Promise<boolean> {
+async function waitForWorkerHeartbeat(workerId: string, timeoutMs = 10000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const heartbeats = await scanWorkerHeartbeats();
@@ -178,7 +177,7 @@ export async function startWorker(role: 'B' | 'C', projectId: string): Promise<S
         return { success: false, error: `Worker runner script not found: ${scriptPath}` };
       }
 
-      const child: ChildProcess = spawnPowershell({
+      const spawnResult: SpawnResult = spawnPowershell({
         scriptPath,
         args: [
           '-ProjectId', projectId,
@@ -187,15 +186,37 @@ export async function startWorker(role: 'B' | 'C', projectId: string): Promise<S
           '-Loop',
         ],
       });
+      const child = spawnResult.process;
 
       if (!child.pid) {
         return { success: false, error: 'Failed to get PID from spawned process' };
       }
 
-      await delay(1000);
-      if (!isProcessAlive(child.pid)) {
-        return { success: false, error: `Worker ${workerId} process exited during startup` };
+      // Wait up to 5 seconds for the process to stabilize
+      const STARTUP_CHECK_MS = 5000;
+      const CHECK_INTERVAL_MS = 500;
+      let alive = false;
+      for (let elapsed = 0; elapsed < STARTUP_CHECK_MS; elapsed += CHECK_INTERVAL_MS) {
+        await delay(CHECK_INTERVAL_MS);
+        if (!isProcessAlive(child.pid)) {
+          // Allow a brief window for buffered output to flush
+          await delay(300);
+          const output = spawnResult.getOutput();
+          return {
+            success: false,
+            error: `Worker ${workerId} process exited during startup.${output ? ` Output:\n${output}` : ''}`,
+          };
+        }
+        alive = true;
+        break;
       }
+
+      if (!alive) {
+        return { success: false, error: `Worker ${workerId} failed to start within ${STARTUP_CHECK_MS}ms` };
+      }
+
+      // Now detach so the process survives when Manager exits
+      spawnResult.detach();
 
       await addWorker(workerId, {
         role,

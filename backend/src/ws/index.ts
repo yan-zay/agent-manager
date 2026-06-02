@@ -225,7 +225,7 @@ export function setupWebSocket(httpServer: HttpServer): Server {
       try {
         socket.join('dispatcher');
         // Send current status immediately
-        const { getDispatcherStatus, getRecentEvents: getDispEvents } = await import('../services/dispatcher/dispatcher-service');
+        const { getDispatcherStatus, getRecentDispatcherEvents: getDispEvents } = await import('../services/dispatcher/dispatcher-service');
         socket.emit('dispatcher:status', getDispatcherStatus());
         socket.emit('dispatcher:events', getDispEvents({ limit: 50 }));
       } catch (err) {

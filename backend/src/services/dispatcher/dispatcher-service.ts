@@ -12,8 +12,9 @@ export {
 } from './dispatcher-loop';
 
 export {
-  getRecentEvents,
+  getRecentDispatcherEvents,
   getEventsFromDb,
+  getEventsByRunId,
   clearRingBuffer,
   emitDispatcherEvent,
   setBroadcastCallback,
@@ -29,6 +30,22 @@ export {
   formatQueueSnapshot,
 } from './queue-snapshot-service';
 
+export {
+  getGitHubApiStats,
+  isRateLimitLow,
+  getRateLimitResetSeconds,
+} from './github-api-monitor';
+
+export {
+  getRuns,
+  getRun,
+  getRunDetail,
+  getRunCycles,
+  getRecentRun,
+} from './dispatcher-runs';
+
+export type { RunDetail, EventLevelCount } from './dispatcher-runs';
+
 export type {
   DispatcherStatus,
   DispatcherConfig,
@@ -40,3 +57,24 @@ export type {
   CycleAction,
   QueueSnapshot,
 } from './dispatcher-types';
+
+export type {
+  DispatcherRunRecord,
+  DispatcherCycleRecord,
+} from './dispatcher-types';
+
+export { detectStuckIssues } from '../stuck-issue-service';
+export type { StuckIssue } from '../stuck-issue-service';
+
+export { checkWorkerHealth, getWorkerHealthSummary } from '../worker-health-service';
+export type { WorkerHealthIssue } from '../worker-health-service';
+
+export {
+  createAlert,
+  listAlerts,
+  resolveAlert,
+  dedupeAlert,
+  countOpenAlerts,
+  getAlertSummary,
+} from '../alert-service';
+export type { Alert, CreateAlertParams } from '../alert-service';

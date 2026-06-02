@@ -2,9 +2,14 @@
   <div class="dispatcher-view">
     <div class="page-header">
       <h1>Dispatcher</h1>
-      <n-tag :type="statusTagType" size="large">
-        {{ statusLabel }}
-      </n-tag>
+      <n-space align="center">
+        <n-button @click="$router.push('/dispatcher/runs')">
+          运行历史
+        </n-button>
+        <n-tag :type="statusTagType" size="large">
+          {{ statusLabel }}
+        </n-tag>
+      </n-space>
     </div>
 
     <!-- Status Bar -->
@@ -351,7 +356,8 @@ function addEvent(event: DispatcherEvent) {
 async function handleStart() {
   actionLoading.value = 'start';
   try {
-    const projectId = projectsStore.currentProjectId || 'ZTSB';
+    const projectId = projectsStore.currentProjectId;
+    if (!projectId) { message.error('Please select a project first'); return; }
     const res = await api.startDispatcher(projectId, { dry_run: false });
     if (res.success) {
       message.success('Dispatcher started');
@@ -416,7 +422,8 @@ async function handleResume() {
 async function handleRunOnce() {
   actionLoading.value = 'runOnce';
   try {
-    const projectId = projectsStore.currentProjectId || 'ZTSB';
+    const projectId = projectsStore.currentProjectId;
+    if (!projectId) { message.error('Please select a project first'); return; }
     const res = await api.runOnceDispatcher(projectId, true);
     if (res.success) {
       message.success('Run Once completed (dry run)');
@@ -452,7 +459,8 @@ async function loadConfig() {
 
 async function loadQueueSnapshot() {
   try {
-    const projectId = projectsStore.currentProjectId || 'ZTSB';
+    const projectId = projectsStore.currentProjectId;
+    if (!projectId) return;
     const res = await api.getDispatcherQueue(projectId);
     if (res.success && res.data) {
       const snap = res.data as QueueSnapshot;

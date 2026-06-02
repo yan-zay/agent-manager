@@ -1,5 +1,6 @@
-import { query, queryOne, withTransaction } from '../db';
+import { query, queryOne, execute, withTransaction } from '../db';
 import { writeLog } from './issue-log-service';
+import type { IssueLogRow } from './issue-log-service';
 
 // State machine: legal transitions
 const ALLOWED_TRANSITIONS: Record<string, string[]> = {
@@ -30,12 +31,22 @@ export function isValidTransition(from: string, to: string): boolean {
   return getAllowedTransitionTargets(from).includes(to);
 }
 
+/**
+ * Issue row as returned by issue-service queries (SELECT *).
+ * NOTE: A parallel IssueRow exists in dispatcher/dispatcher-types.ts with
+ * additional GitHub-mirror fields. They map to the same `issues` table but
+ * serve different API boundaries — keep separate to avoid coupling.
+ */
 export interface IssueRow {
   id: number;
   project_id: string;
   github_repo: string;
   github_issue_number: number;
   github_title: string;
+  github_state: string | null;
+  github_labels_json: string | null;
+  github_assignees_json: string | null;
+  github_updated_at: string | null;
   workflow_state: string;
   issue_type: string;
   priority: string;
@@ -211,4 +222,79 @@ export async function getIssuesByState(projectId: string) {
     [projectId]
   );
   return rows;
+}
+
+export interface RefreshResult {
+  success: boolean;
+  error?: string;
+  issue?: IssueRow;
+}
+
+export async function refreshIssueFromGitHub(issue: IssueRow): Promise<RefreshResult> {
+  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  if (!token) {
+    return { success: false, error: 'GH_TOKEN or GITHUB_TOKEN is required to refresh from GitHub' };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+
+  try {
+    const response = await fetch(
+      `https://api.github.com/repos/${issue.github_repo}/issues/${issue.github_issue_number}`,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+          'User-Agent': 'ai-factory-manager',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        signal: controller.signal,
+      }
+    );
+
+    clearTimeout(timeout);
+
+    if (!response.ok) {
+      return { success: false, error: `GitHub API returned ${response.status} ${response.statusText}` };
+    }
+
+    const data = await response.json() as {
+      title?: string;
+      state?: string;
+      labels?: Array<{ name: string }>;
+      assignees?: Array<{ login: string }>;
+      html_url?: string;
+      updated_at?: string;
+    };
+
+    const githubLabels = data.labels?.map(l => l.name) || [];
+    const githubAssignees = data.assignees?.map(a => a.login) || [];
+
+    await execute(
+      `UPDATE issues
+       SET github_title = ?,
+           github_labels_json = ?,
+           github_assignees_json = ?,
+           github_updated_at = ?,
+           updated_at = NOW(3)
+       WHERE id = ?`,
+      [
+        data.title || issue.github_title,
+        JSON.stringify(githubLabels),
+        JSON.stringify(githubAssignees),
+        data.updated_at || null,
+        issue.id,
+      ]
+    );
+
+    const updatedIssue = await getIssueById(issue.id);
+    return { success: true, issue: updatedIssue || undefined };
+  } catch (err) {
+    clearTimeout(timeout);
+    if (err instanceof Error && err.name === 'AbortError') {
+      return { success: false, error: 'GitHub API request timed out' };
+    }
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }

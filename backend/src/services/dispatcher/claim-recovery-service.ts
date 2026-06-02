@@ -2,6 +2,7 @@
 
 import { query, withTransaction } from '../../db';
 import { emitDispatcherEvent } from './dispatcher-events';
+import { getEffectiveConfig } from '../project-config-service';
 import type { CycleAction } from './dispatcher-types';
 
 interface ExpiredClaim {
@@ -22,6 +23,19 @@ export async function recoverExpiredClaims(params: {
   const { projectId, repo, runId, dryRun } = params;
   const actions: CycleAction[] = [];
 
+  // Read claim TTL from project config for grace period and logging
+  let claimTtlSeconds = 300;
+  try {
+    const config = await getEffectiveConfig(projectId);
+    claimTtlSeconds = config.workers.claim_ttl_seconds;
+  } catch {
+    // Use default if config unavailable
+  }
+
+  // Grace period: only recover claims expired for longer than 10% of TTL
+  // This prevents recovering claims that just barely expired due to clock skew
+  const gracePeriodSeconds = Math.max(30, Math.floor(claimTtlSeconds * 0.1));
+
   let expired: ExpiredClaim[];
   try {
     expired = await query<ExpiredClaim>(
@@ -31,9 +45,9 @@ export async function recoverExpiredClaims(params: {
        WHERE project_id = ?
          AND workflow_state IN ('dev_ing', 'review_ing')
          AND claim_expires_at IS NOT NULL
-         AND claim_expires_at < NOW(3)
+         AND claim_expires_at < DATE_SUB(NOW(3), INTERVAL ? SECOND)
        ORDER BY claim_expires_at ASC`,
-      [projectId]
+      [projectId, gracePeriodSeconds]
     );
   } catch (err) {
     emitDispatcherEvent({
@@ -58,7 +72,7 @@ export async function recoverExpiredClaims(params: {
         issueNumber: issue.github_issue_number,
         fromState: issue.workflow_state,
         toState: targetState,
-        detail: `Would recover expired claim: #${issue.github_issue_number} ${issue.workflow_state} → ${targetState} (expired ${issue.expired_seconds_ago}s, was ${issue.claimed_by})`,
+        detail: `Would recover expired claim: #${issue.github_issue_number} ${issue.workflow_state} → ${targetState} (expired ${issue.expired_seconds_ago}s, TTL=${claimTtlSeconds}s, was ${issue.claimed_by})`,
       });
       recovered++;
       continue;
@@ -96,6 +110,7 @@ export async function recoverExpiredClaims(params: {
               previous_claimed_by: issue.claimed_by,
               previous_role: issue.claimed_by_role,
               expired_seconds_ago: issue.expired_seconds_ago,
+              claim_ttl_seconds: claimTtlSeconds,
             }),
           ]
         );

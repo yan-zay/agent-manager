@@ -77,48 +77,36 @@ export function tailLogFile(
   }
 
   let position = fs.statSync(filePath).size;
+  const POLL_INTERVAL_MS = 2000;
 
-  const watcher = fs.watch(filePath, (eventType) => {
-    if (eventType !== 'change') return;
-
+  const timer = setInterval(() => {
     try {
       const stat = fs.statSync(filePath);
+      // Handle log rotation / truncation
       if (stat.size < position) {
         position = 0;
       }
 
       if (stat.size > position) {
-        const stream = fs.createReadStream(filePath, {
-          encoding: 'utf-8',
-          start: position,
-          end: stat.size,
-        });
+        const fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.alloc(stat.size - position);
+        fs.readSync(fd, buf, 0, buf.length, position);
+        fs.closeSync(fd);
+        position = stat.size;
 
-        let buffer = '';
-        stream.on('data', (chunk: string | Buffer) => {
-          buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          for (const line of lines) {
-            if (line.trim()) {
-              onLine(parseLogLine(line, workerName));
-            }
+        const lines = buf.toString('utf-8').split('\n');
+        for (const line of lines) {
+          if (line.trim()) {
+            onLine(parseLogLine(line, workerName));
           }
-        });
-
-        stream.on('error', onError);
-        stream.on('end', () => {
-          position = stat.size;
-        });
+        }
       }
     } catch (err) {
       onError(err instanceof Error ? err : new Error(String(err)));
     }
-  });
+  }, POLL_INTERVAL_MS);
 
-  watcher.on('error', onError);
-
-  return () => watcher.close();
+  return () => clearInterval(timer);
 }
 
 export function resolveLogPath(workerId: string): string | null {

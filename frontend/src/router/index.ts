@@ -50,9 +50,35 @@ const router = createRouter({
       component: () => import('../views/DispatcherView.vue'),
     },
     {
+      path: '/dispatcher/runs',
+      name: 'dispatcher-runs',
+      component: () => import('../views/DispatcherRunsView.vue'),
+    },
+    {
+      path: '/dispatcher/runs/:runId',
+      name: 'dispatcher-run-detail',
+      component: () => import('../views/DispatcherRunDetailView.vue'),
+      props: true,
+    },
+    {
       path: '/settings',
       name: 'settings',
       component: () => import('../views/SettingsView.vue'),
+    },
+    {
+      path: '/settings/dispatcher',
+      name: 'dispatcher-settings',
+      component: () => import('../views/DispatcherSettingsView.vue'),
+    },
+    {
+      path: '/alerts',
+      name: 'alerts',
+      component: () => import('../views/AlertsView.vue'),
+    },
+    {
+      path: '/preflight',
+      name: 'preflight',
+      component: () => import('../views/PreflightView.vue'),
     },
   ],
 });

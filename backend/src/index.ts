@@ -14,6 +14,9 @@ import { projectsRouter } from './routes/projects';
 import { requirementsRouter } from './routes/requirements';
 import { settingsRouter } from './routes/settings';
 import { dispatcherRouter } from './routes/dispatcher';
+import { projectConfigRouter } from './routes/project-config';
+import { alertsRouter } from './routes/alerts';
+import { preflightRouter } from './routes/preflight';
 
 async function main() {
   const config = loadConfig();
@@ -33,10 +36,15 @@ async function main() {
   app.use('/api/v1/issues', issuesRouter);
   app.use('/api/v1/workers', workersRouter);
   app.use('/api/v1/logs', logsRouter);
+  // NOTE: projectConfigRouter must be mounted first — its /:projectId/config
+  // routes must match before projectsRouter's /:projectId catch-all.
+  app.use('/api/v1/projects', projectConfigRouter);
   app.use('/api/v1/projects', projectsRouter);
   app.use('/api/v1/requirements', requirementsRouter);
   app.use('/api/v1/settings', settingsRouter);
   app.use('/api/v1/dispatcher', dispatcherRouter);
+  app.use('/api/v1/alerts', alertsRouter);
+  app.use('/api/v1/preflight', preflightRouter);
 
   // Unified error handler — returns JSON envelope instead of Express default HTML
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

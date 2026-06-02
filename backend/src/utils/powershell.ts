@@ -7,7 +7,13 @@ export interface SpawnOptions {
   cwd?: string;
 }
 
-export function spawnPowershell(options: SpawnOptions): ChildProcess {
+export interface SpawnResult {
+  process: ChildProcess;
+  getOutput: () => string;
+  detach: () => void;
+}
+
+export function spawnPowershell(options: SpawnOptions): SpawnResult {
   const child = spawn(
     'powershell.exe',
     [
@@ -16,15 +22,51 @@ export function spawnPowershell(options: SpawnOptions): ChildProcess {
       ...options.args,
     ],
     {
-      detached: true,
+      // Don't detach yet — keep pipes alive during startup check
       windowsHide: false,
       cwd: options.cwd || PATHS.aiFactoryRoot,
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
     }
   );
 
-  child.unref();
-  return child;
+  const stdoutChunks: string[] = [];
+  const stderrChunks: string[] = [];
+
+  if (child.stdout) {
+    child.stdout.setEncoding('utf-8');
+    child.stdout.on('data', (chunk: string) => {
+      stdoutChunks.push(chunk);
+      if (stdoutChunks.length > 30) stdoutChunks.shift();
+    });
+  }
+  if (child.stderr) {
+    child.stderr.setEncoding('utf-8');
+    child.stderr.on('data', (chunk: string) => {
+      stderrChunks.push(chunk);
+      if (stderrChunks.length > 30) stderrChunks.shift();
+    });
+  }
+
+  function getOutput(): string {
+    const parts: string[] = [];
+    const stdout = stdoutChunks.join('').trim();
+    const stderr = stderrChunks.join('').trim();
+    if (stdout) {
+      const lines = stdout.split('\n');
+      parts.push(lines.slice(-8).join('\n'));
+    }
+    if (stderr) {
+      const lines = stderr.split('\n');
+      parts.push('[stderr] ' + lines.slice(-8).join('\n'));
+    }
+    return parts.join('\n').trim();
+  }
+
+  function detach() {
+    child.unref();
+  }
+
+  return { process: child, getOutput, detach };
 }
 
 export function isProcessAlive(pid: number): boolean {

@@ -8,6 +8,10 @@ export interface IssueRow {
   github_repo: string;
   github_issue_number: number;
   github_title: string;
+  github_state: string | null;
+  github_labels_json: string | null;
+  github_assignees_json: string | null;
+  github_updated_at: string | null;
   workflow_state: string;
   issue_type: string;
   priority: string;

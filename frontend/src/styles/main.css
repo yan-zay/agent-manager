@@ -58,7 +58,7 @@ html, body, #app {
 }
 
 .state-new { color: #94a3b8; }
-.state-ready_dev, .state-ready-review { color: #3b82f6; }
+.state-ready_dev, .state-ready_review { color: #3b82f6; }
 .state-dev_ing, .state-review_ing { color: #8b5cf6; }
 .state-changes_requested { color: #f97316; }
 .state-waiting_merge { color: #22c55e; }

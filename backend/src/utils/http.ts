@@ -18,7 +18,7 @@ export function parsePositiveInt(
   value: unknown,
   options: PositiveIntOptions
 ): number {
-  if (value === undefined || value === null || value === '') {
+  if (value === undefined || value === null || value === '' || (typeof value === 'string' && value.trim() === '')) {
     return options.defaultValue;
   }
 
@@ -27,7 +27,23 @@ export function parsePositiveInt(
     throw new HttpError(400, `${options.name} must be a positive integer`);
   }
 
-  return options.max ? Math.min(parsed, options.max) : parsed;
+  return options.max != null ? Math.min(parsed, options.max) : parsed;
+}
+
+export function parseNonNegativeInt(
+  value: unknown,
+  options: PositiveIntOptions
+): number {
+  if (value === undefined || value === null || value === '' || (typeof value === 'string' && value.trim() === '')) {
+    return options.defaultValue;
+  }
+
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new HttpError(400, `${options.name} must be a non-negative integer`);
+  }
+
+  return options.max != null ? Math.min(parsed, options.max) : parsed;
 }
 
 export function getErrorStatus(err: unknown): number {

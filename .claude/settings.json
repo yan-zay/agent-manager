@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(git push *)",
+      "Bash(git push *)"
+    ]
+  }
+}

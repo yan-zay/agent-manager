@@ -1,6 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { emitDispatcherEvent, getRecentEvents, clearRingBuffer } from './dispatcher-events';
+import { emitDispatcherEvent, getRecentDispatcherEvents, clearRingBuffer } from './dispatcher-events';
 
 describe('dispatcher-events', () => {
   beforeEach(() => {
@@ -62,7 +62,7 @@ describe('dispatcher-events', () => {
     });
   });
 
-  describe('getRecentEvents', () => {
+  describe('getRecentDispatcherEvents', () => {
     it('returns events in reverse chronological order', () => {
       emitDispatcherEvent({
         projectId: 'ZTSB',
@@ -77,7 +77,7 @@ describe('dispatcher-events', () => {
         message: 'Second event',
       });
 
-      const events = getRecentEvents({ limit: 10 });
+      const events = getRecentDispatcherEvents({ limit: 10 });
       assert.equal(events.length, 2);
       assert.equal(events[0].message, 'Second event');
       assert.equal(events[1].message, 'First event');
@@ -97,7 +97,7 @@ describe('dispatcher-events', () => {
         message: 'Other event',
       });
 
-      const events = getRecentEvents({ projectId: 'ZTSB' });
+      const events = getRecentDispatcherEvents({ projectId: 'ZTSB' });
       assert.equal(events.length, 1);
       assert.equal(events[0].message, 'ZTSB event');
     });
@@ -116,7 +116,7 @@ describe('dispatcher-events', () => {
         message: 'Error event',
       });
 
-      const events = getRecentEvents({ level: 'warn' });
+      const events = getRecentDispatcherEvents({ level: 'warn' });
       assert.equal(events.length, 1);
       assert.equal(events[0].message, 'Error event');
     });
@@ -135,7 +135,7 @@ describe('dispatcher-events', () => {
         message: 'Claim recovery',
       });
 
-      const events = getRecentEvents({ category: 'github-sync' });
+      const events = getRecentDispatcherEvents({ category: 'github-sync' });
       assert.equal(events.length, 1);
       assert.equal(events[0].message, 'GitHub sync');
     });
@@ -150,7 +150,7 @@ describe('dispatcher-events', () => {
         });
       }
 
-      const events = getRecentEvents({ limit: 3 });
+      const events = getRecentDispatcherEvents({ limit: 3 });
       assert.equal(events.length, 3);
     });
   });
@@ -165,7 +165,7 @@ describe('dispatcher-events', () => {
       });
 
       clearRingBuffer();
-      const events = getRecentEvents({});
+      const events = getRecentDispatcherEvents({});
       assert.equal(events.length, 0);
     });
   });

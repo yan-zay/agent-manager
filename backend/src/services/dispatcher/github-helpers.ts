@@ -1,5 +1,7 @@
 // GitHub API helper functions — shared across dispatcher sub-services
 
+import { recordGitHubApiCall, parseRateLimit } from './github-api-monitor';
+
 export function getGithubToken(): string | null {
   return process.env.GH_TOKEN || process.env.GITHUB_TOKEN || null;
 }
@@ -50,13 +52,36 @@ export async function githubFetch(
       body: options?.body,
       signal: controller.signal,
     });
+
+    // Record API call statistics (wrapped to prevent monitoring from breaking the response)
+    try {
+      const rateLimit = parseRateLimit(response);
+      const error = response.status >= 400 ? `HTTP ${response.status}` : undefined;
+      recordGitHubApiCall(response.status, rateLimit || undefined, error);
+    } catch {
+      // Monitoring failure should not break the actual API call
+    }
+
     return response;
+  } catch (err) {
+    // Record network errors (timeout, DNS, connection refused) as status 0
+    try {
+      recordGitHubApiCall(0, undefined, err instanceof Error ? err.message : String(err));
+    } catch {
+      // Monitoring failure should not break error propagation
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
   }
 }
 
-export async function githubFetchWithRetry(url: string, token: string, maxRetries = 1): Promise<Response> {
+export async function githubFetchWithRetry(
+  url: string,
+  token: string,
+  maxRetries = 2,
+  backoffMs = 1000,
+): Promise<Response> {
   let lastError: Error | undefined;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -64,12 +89,22 @@ export async function githubFetchWithRetry(url: string, token: string, maxRetrie
       const resp = await githubFetch(url, token);
       // Don't retry on 4xx client errors
       if (resp.status >= 400 && resp.status < 500) return resp;
-      // Retry on 5xx
-      if (resp.status >= 500 && attempt < maxRetries) continue;
+      // Retry on 5xx with backoff
+      if (resp.status >= 500 && attempt < maxRetries) {
+        await new Promise(r => setTimeout(r, backoffMs * (attempt + 1)));
+        continue;
+      }
+      // On final attempt with 5xx, throw instead of returning
+      if (resp.status >= 500) {
+        throw new Error(`GitHub API error: HTTP ${resp.status} after ${maxRetries + 1} attempts`);
+      }
       return resp;
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      if (attempt < maxRetries) continue;
+      if (attempt < maxRetries) {
+        await new Promise(r => setTimeout(r, backoffMs * (attempt + 1)));
+        continue;
+      }
     }
   }
 
