@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { query, queryOne, execute } from '../db';
 
 export interface Alert {
@@ -7,13 +8,19 @@ export interface Alert {
   worker_id: string | null;
   severity: 'info' | 'warn' | 'critical';
   category: string;
-  status: 'open' | 'acknowledged' | 'resolved';
+  source: string;
+  fingerprint: string | null;
+  status: 'open' | 'acknowledged' | 'resolved' | 'ignored';
   title: string;
   message: string;
   payload_json: unknown;
   created_at: string;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
   resolved_at: string | null;
   resolved_by: string | null;
+  acknowledged_by: string | null;
+  resolution_note: string | null;
 }
 
 export interface CreateAlertParams {
@@ -22,21 +29,53 @@ export interface CreateAlertParams {
   worker_id?: string | null;
   severity: 'info' | 'warn' | 'critical';
   category: string;
+  source?: string;
   title: string;
   message: string;
   payload?: unknown;
 }
 
+function generateFingerprint(projectId: string, category: string, title: string): string {
+  const raw = `${projectId}|${category}|${title}`;
+  return createHash('sha256').update(raw).digest('hex').slice(0, 64);
+}
+
 export async function createAlert(params: CreateAlertParams): Promise<number> {
+  const fingerprint = generateFingerprint(params.project_id, params.category, params.title);
+  const source = params.source ?? 'dispatcher';
+
+  // Check for existing open alert with same fingerprint within 24 hours
+  const existing = await queryOne<{ id: number }>(
+    `SELECT id FROM workflow_alerts
+     WHERE fingerprint = ? AND status = 'open'
+       AND first_seen_at > DATE_SUB(NOW(), INTERVAL 24 HOUR)
+     LIMIT 1`,
+    [fingerprint]
+  );
+
+  if (existing) {
+    // Update last_seen_at on the existing alert
+    await execute(
+      `UPDATE workflow_alerts SET last_seen_at = NOW(3) WHERE id = ?`,
+      [existing.id]
+    );
+    return existing.id;
+  }
+
+  // Insert new alert
   const result = await execute(
-    `INSERT INTO workflow_alerts (project_id, issue_id, worker_id, severity, category, title, message, payload_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO workflow_alerts
+       (project_id, issue_id, worker_id, severity, category, source, fingerprint,
+        title, message, payload_json, first_seen_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))`,
     [
       params.project_id,
       params.issue_id ?? null,
       params.worker_id ?? null,
       params.severity,
       params.category,
+      source,
+      fingerprint,
       params.title,
       params.message,
       params.payload ? JSON.stringify(params.payload) : null,
@@ -50,6 +89,8 @@ export interface ListAlertsParams {
   status?: string;
   severity?: string;
   category?: string;
+  source?: string;
+  fingerprint?: string;
   limit?: number;
   offset?: number;
 }
@@ -74,6 +115,14 @@ export async function listAlerts(params: ListAlertsParams): Promise<{ alerts: Al
     conditions.push('category = ?');
     values.push(params.category);
   }
+  if (params.source) {
+    conditions.push('source = ?');
+    values.push(params.source);
+  }
+  if (params.fingerprint) {
+    conditions.push('fingerprint = ?');
+    values.push(params.fingerprint);
+  }
 
   const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const limit = Math.min(params.limit || 50, 200);
@@ -97,10 +146,80 @@ export async function resolveAlert(id: number, resolvedBy: string): Promise<bool
   const result = await execute(
     `UPDATE workflow_alerts
      SET status = 'resolved', resolved_at = NOW(3), resolved_by = ?
-     WHERE id = ? AND status != 'resolved'`,
+     WHERE id = ? AND status NOT IN ('resolved', 'ignored')`,
     [resolvedBy, id]
   );
   return result.affectedRows > 0;
+}
+
+export async function acknowledgeAlert(id: number, acknowledgedBy: string): Promise<boolean> {
+  const result = await execute(
+    `UPDATE workflow_alerts
+     SET status = 'acknowledged', acknowledged_by = ?
+     WHERE id = ? AND status = 'open'`,
+    [acknowledgedBy, id]
+  );
+  return result.affectedRows > 0;
+}
+
+export async function ignoreAlert(id: number): Promise<boolean> {
+  const result = await execute(
+    `UPDATE workflow_alerts
+     SET status = 'ignored'
+     WHERE id = ? AND status NOT IN ('resolved', 'ignored')`,
+    [id]
+  );
+  return result.affectedRows > 0;
+}
+
+export async function recheckAlerts(projectId: string): Promise<number> {
+  const { detectStuckIssues } = await import('./stuck-issue-service');
+  const { checkWorkerHealth } = await import('./worker-health-service');
+
+  let created = 0;
+
+  // Re-run stuck issue detection
+  try {
+    const stuckIssues = await detectStuckIssues(projectId);
+    for (const stuck of stuckIssues) {
+      const id = await createAlert({
+        project_id: projectId,
+        issue_id: stuck.issue_id,
+        severity: 'warn',
+        category: 'stuck-issue',
+        source: 'recheck',
+        title: `Issue #${stuck.issue_id} stuck in ${stuck.workflow_state}`,
+        message: stuck.reason,
+        payload: { stuck_duration_minutes: stuck.stuck_duration_minutes },
+      });
+      created++;
+    }
+  } catch {
+    // Swallow — recheck is best-effort
+  }
+
+  // Re-run worker health detection
+  try {
+    const healthIssues = await checkWorkerHealth(projectId);
+    for (const issue of healthIssues) {
+      const severity = issue.issue_type === 'process_died' ? 'critical' : 'warn';
+      const id = await createAlert({
+        project_id: projectId,
+        worker_id: issue.worker_id,
+        severity,
+        category: 'worker-health',
+        source: 'recheck',
+        title: `${issue.issue_type}: ${issue.worker_id}`,
+        message: issue.message,
+        payload: issue.details,
+      });
+      created++;
+    }
+  } catch {
+    // Swallow — recheck is best-effort
+  }
+
+  return created;
 }
 
 export async function dedupeAlert(
@@ -111,7 +230,7 @@ export async function dedupeAlert(
 ): Promise<boolean> {
   const existing = await queryOne<{ id: number }>(
     `SELECT id FROM workflow_alerts
-     WHERE project_id = ? AND category = ? AND title = ? AND status != 'resolved'
+     WHERE project_id = ? AND category = ? AND title = ? AND status NOT IN ('resolved', 'ignored')
        AND created_at > DATE_SUB(NOW(), INTERVAL ? MINUTE)
      LIMIT 1`,
     [projectId, category, title, withinMinutes]

@@ -1,5 +1,12 @@
 import { Router, Request, Response } from 'express';
-import { listAlerts, resolveAlert, getAlertSummary } from '../services/alert-service';
+import {
+  listAlerts,
+  resolveAlert,
+  acknowledgeAlert,
+  ignoreAlert,
+  recheckAlerts,
+  getAlertSummary,
+} from '../services/alert-service';
 import { success, error, paginated } from '../utils/result';
 import { getErrorMessage, getErrorStatus, parsePositiveInt, parseNonNegativeInt } from '../utils/http';
 
@@ -15,6 +22,8 @@ alertsRouter.get('/', async (req: Request, res: Response) => {
       status: req.query.status as string,
       severity: req.query.severity as string,
       category: req.query.category as string,
+      source: req.query.source as string,
+      fingerprint: req.query.fingerprint as string,
       limit,
       offset,
     });
@@ -30,6 +39,21 @@ alertsRouter.get('/summary', async (req: Request, res: Response) => {
     const projectId = req.query.project_id as string | undefined;
     const summary = await getAlertSummary(projectId);
     res.json(success(summary));
+  } catch (err) {
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
+  }
+});
+
+alertsRouter.post('/recheck', async (req: Request, res: Response) => {
+  try {
+    const projectId = typeof req.body?.project_id === 'string' ? req.body.project_id.trim() : '';
+    if (!projectId) {
+      res.status(400).json(error('Missing required field: project_id'));
+      return;
+    }
+
+    const created = await recheckAlerts(projectId);
+    res.json(success({ created }));
   } catch (err) {
     res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }
@@ -56,6 +80,52 @@ alertsRouter.post('/:id/resolve', async (req: Request, res: Response) => {
     }
 
     res.json(success({ id, resolved: true }));
+  } catch (err) {
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
+  }
+});
+
+alertsRouter.post('/:id/ack', async (req: Request, res: Response) => {
+  try {
+    const id = parseInt(req.params.id as string, 10);
+    if (isNaN(id)) {
+      res.status(400).json(error('Invalid alert ID'));
+      return;
+    }
+
+    const acknowledgedBy = typeof req.body?.acknowledged_by === 'string' ? req.body.acknowledged_by.trim() : '';
+    if (!acknowledgedBy) {
+      res.status(400).json(error('Missing required field: acknowledged_by'));
+      return;
+    }
+
+    const acknowledged = await acknowledgeAlert(id, acknowledgedBy);
+    if (!acknowledged) {
+      res.status(404).json(error('Alert not found or not in open status'));
+      return;
+    }
+
+    res.json(success({ id, acknowledged: true }));
+  } catch (err) {
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
+  }
+});
+
+alertsRouter.post('/:id/ignore', async (req: Request, res: Response) => {
+  try {
+    const id = parseInt(req.params.id as string, 10);
+    if (isNaN(id)) {
+      res.status(400).json(error('Invalid alert ID'));
+      return;
+    }
+
+    const ignored = await ignoreAlert(id);
+    if (!ignored) {
+      res.status(404).json(error('Alert not found or already resolved/ignored'));
+      return;
+    }
+
+    res.json(success({ id, ignored: true }));
   } catch (err) {
     res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }

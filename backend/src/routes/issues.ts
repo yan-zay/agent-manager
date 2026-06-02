@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { getAllowedTransitionTargets, getIssues, getIssueById, transitionIssueWithAudit } from '../services/issue-service';
+import { getAllowedTransitionTargets, getIssues, getIssueById, transitionIssueWithAudit, refreshIssueFromGitHub } from '../services/issue-service';
 import type { IssueRow } from '../services/issue-service';
 import { getIssueLogs, writeLog } from '../services/issue-log-service';
 import { getPullRequestStatus } from '../services/github-service';
@@ -238,6 +238,39 @@ issuesRouter.post('/:id/retry', async (req: Request, res: Response) => {
       issue: result.issue,
       logId: result.logId,
     }));
+  } catch (err) {
+    res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
+  }
+});
+
+// Refresh issue data from GitHub
+issuesRouter.post('/:id/refresh', async (req: Request, res: Response) => {
+  try {
+    const id = parseInt(req.params.id as string, 10);
+    if (isNaN(id)) {
+      res.status(400).json(error('Invalid issue ID'));
+      return;
+    }
+
+    const issue = await getIssueById(id);
+    if (!issue) {
+      res.status(404).json(error(`Issue #${id} not found`));
+      return;
+    }
+
+    const result = await refreshIssueFromGitHub(issue);
+    if (!result.success) {
+      res.status(502).json(error(result.error || 'Refresh failed'));
+      return;
+    }
+
+    if (result.issue) {
+      void publishIssueChanged(result.issue).catch(err => {
+        console.error('[ws] Failed to publish issue change:', err);
+      });
+    }
+
+    res.json(success({ issue: result.issue }));
   } catch (err) {
     res.status(getErrorStatus(err)).json(error(getErrorMessage(err)));
   }

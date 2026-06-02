@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 
 // --- Mock db module via require.cache before loading alert-service ---
-const mockQueryOne = mock.fn();
-const mockQuery = mock.fn();
-const mockExecute = mock.fn();
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const mockQueryOne = mock.fn() as any;
+const mockQuery = mock.fn() as any;
+const mockExecute = mock.fn() as any;
 
 const dbPath = require.resolve('../db');
 require.cache[dbPath] = {
@@ -55,7 +56,10 @@ describe('dedupeAlert', () => {
 });
 
 describe('createAlert', () => {
-  it('returns insertId from execute result', async () => {
+  it('inserts new alert when no duplicate fingerprint exists', async () => {
+    // First call: check for existing fingerprint -> null
+    mockQueryOne.mock.mockImplementation(() => Promise.resolve(null));
+    // Second call: insert
     mockExecute.mock.mockImplementation(() => Promise.resolve({ insertId: 77 }));
 
     const id = await alertService.createAlert({
@@ -66,23 +70,45 @@ describe('createAlert', () => {
       message: 'Something happened',
     });
     assert.equal(id, 77);
+    assert.equal(mockQueryOne.mock.callCount(), 1);
+    assert.equal(mockExecute.mock.callCount(), 1);
   });
 
-  it('passes null for optional fields when not provided', async () => {
-    mockExecute.mock.mockImplementation(() => Promise.resolve({ insertId: 1 }));
+  it('returns existing alert id when duplicate fingerprint found within 24h', async () => {
+    // First call: check for existing fingerprint -> found
+    mockQueryOne.mock.mockImplementation(() => Promise.resolve({ id: 42 }));
+    // Second call: update last_seen_at
+    mockExecute.mock.mockImplementation(() => Promise.resolve({ affectedRows: 1 }));
 
     const id = await alertService.createAlert({
       project_id: 'proj-1',
+      severity: 'warn',
+      category: 'stuck',
+      title: 'Test alert',
+      message: 'Something happened',
+    });
+    assert.equal(id, 42);
+    assert.equal(mockQueryOne.mock.callCount(), 1);
+    assert.equal(mockExecute.mock.callCount(), 1);
+  });
+
+  it('uses custom source when provided', async () => {
+    mockQueryOne.mock.mockImplementation(() => Promise.resolve(null));
+    mockExecute.mock.mockImplementation(() => Promise.resolve({ insertId: 1 }));
+
+    await alertService.createAlert({
+      project_id: 'proj-1',
       severity: 'info',
       category: 'test',
+      source: 'recheck',
       title: 'Title',
       message: 'Msg',
     });
-    assert.equal(id, 1);
     assert.equal(mockExecute.mock.callCount(), 1);
   });
 
   it('stringifies payload when provided', async () => {
+    mockQueryOne.mock.mockImplementation(() => Promise.resolve(null));
     mockExecute.mock.mockImplementation(() => Promise.resolve({ insertId: 2 }));
 
     await alertService.createAlert({
@@ -143,6 +169,38 @@ describe('resolveAlert', () => {
   });
 });
 
+describe('acknowledgeAlert', () => {
+  it('returns true when affectedRows > 0', async () => {
+    mockExecute.mock.mockImplementation(() => Promise.resolve({ affectedRows: 1 }));
+
+    const result = await alertService.acknowledgeAlert(42, 'admin');
+    assert.equal(result, true);
+  });
+
+  it('returns false when no rows affected', async () => {
+    mockExecute.mock.mockImplementation(() => Promise.resolve({ affectedRows: 0 }));
+
+    const result = await alertService.acknowledgeAlert(999, 'admin');
+    assert.equal(result, false);
+  });
+});
+
+describe('ignoreAlert', () => {
+  it('returns true when affectedRows > 0', async () => {
+    mockExecute.mock.mockImplementation(() => Promise.resolve({ affectedRows: 1 }));
+
+    const result = await alertService.ignoreAlert(42);
+    assert.equal(result, true);
+  });
+
+  it('returns false when no rows affected', async () => {
+    mockExecute.mock.mockImplementation(() => Promise.resolve({ affectedRows: 0 }));
+
+    const result = await alertService.ignoreAlert(999);
+    assert.equal(result, false);
+  });
+});
+
 describe('listAlerts', () => {
   it('returns alerts and total from parallel queries', async () => {
     const fakeAlerts = [
@@ -163,5 +221,14 @@ describe('listAlerts', () => {
 
     const result = await alertService.listAlerts({});
     assert.equal(result.total, 0);
+  });
+
+  it('includes source filter when provided', async () => {
+    mockQuery.mock.mockImplementation(() => Promise.resolve([]));
+    mockQueryOne.mock.mockImplementation(() => Promise.resolve({ cnt: 0 }));
+
+    await alertService.listAlerts({ source: 'recheck' });
+    assert.equal(mockQuery.mock.callCount(), 1);
+    assert.equal(mockQueryOne.mock.callCount(), 1);
   });
 });

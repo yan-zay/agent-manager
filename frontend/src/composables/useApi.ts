@@ -114,12 +114,14 @@ export function useApi() {
       request(`/projects/${projectId}/config/reset`, { method: 'POST' }),
 
     // Alerts
-    getAlerts: (params?: { project_id?: string; status?: string; severity?: string; category?: string; limit?: number; offset?: number }) => {
+    getAlerts: (params?: { project_id?: string; status?: string; severity?: string; category?: string; source?: string; fingerprint?: string; limit?: number; offset?: number }) => {
       const qs = new URLSearchParams();
       if (params?.project_id) qs.set('project_id', params.project_id);
       if (params?.status) qs.set('status', params.status);
       if (params?.severity) qs.set('severity', params.severity);
       if (params?.category) qs.set('category', params.category);
+      if (params?.source) qs.set('source', params.source);
+      if (params?.fingerprint) qs.set('fingerprint', params.fingerprint);
       if (params?.limit) qs.set('limit', String(params.limit));
       if (params?.offset != null) qs.set('offset', String(params.offset));
       return request(`/alerts?${qs.toString()}`);
@@ -130,6 +132,12 @@ export function useApi() {
     },
     resolveAlert: (id: number, resolvedBy: string) =>
       request(`/alerts/${id}/resolve`, { method: 'POST', body: JSON.stringify({ resolved_by: resolvedBy }) }),
+    acknowledgeAlert: (id: number, acknowledgedBy: string) =>
+      request(`/alerts/${id}/ack`, { method: 'POST', body: JSON.stringify({ acknowledged_by: acknowledgedBy }) }),
+    ignoreAlert: (id: number) =>
+      request(`/alerts/${id}/ignore`, { method: 'POST' }),
+    recheckAlerts: (projectId: string) =>
+      request('/alerts/recheck', { method: 'POST', body: JSON.stringify({ project_id: projectId }) }),
 
     // Preflight
     runPreflight: (projectId: string) =>
@@ -139,6 +147,10 @@ export function useApi() {
     // Issue retry
     retryIssue: (id: number, reason: string) =>
       request(`/issues/${id}/retry`, { method: 'POST', body: JSON.stringify({ reason }) }),
+
+    // Issue refresh from GitHub
+    refreshIssue: (id: number) =>
+      request(`/issues/${id}/refresh`, { method: 'POST' }),
 
     // Worker health
     getWorkerHealth: (projectId?: string) => {

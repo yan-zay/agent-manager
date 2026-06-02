@@ -61,77 +61,82 @@
 
       <n-grid v-else cols="1 m:2 l:3" responsive="screen" x-gap="12" y-gap="12">
         <n-grid-item v-for="w in filteredWorkers" :key="w.workerId">
-          <n-card size="small" :style="cardStyle(w.status)">
+          <n-card size="small" :style="cardStyle(w.status)" class="worker-card">
             <template #header>
-              <n-space align="center" :size="6">
-                <span style="font-weight:600; font-size:14px">{{ w.workerId }}</span>
-                <n-tag :bordered="false" size="tiny" :type="roleColor(w.role)">
-                  {{ roleLabel(w.role) }}
-                </n-tag>
+              <div class="worker-header">
+                <div class="worker-header-left">
+                  <span class="worker-id">{{ w.workerId }}</span>
+                  <n-tag :bordered="false" size="tiny" :type="roleColor(w.role)">
+                    {{ roleLabel(w.role) }}
+                  </n-tag>
+                </div>
+                <div class="worker-header-right">
+                  <n-popconfirm @positive-click="deleteWorker(w.workerId)">
+                    <template #trigger>
+                      <n-button type="error" size="tiny" secondary :loading="deletingId === w.workerId" class="delete-btn">
+                        Delete
+                      </n-button>
+                    </template>
+                    Delete worker {{ w.workerId }}?
+                  </n-popconfirm>
+                </div>
+              </div>
+            </template>
+
+            <div class="worker-body">
+              <div class="worker-meta">
                 <n-tag :bordered="false" size="tiny" :type="statusColor(w.status)">
                   {{ w.status }}
                 </n-tag>
-                <n-tag v-if="w.managed" :bordered="false" size="tiny" type="success">
-                  managed
-                </n-tag>
-              </n-space>
-            </template>
-            <n-descriptions :column="1" size="small" label-placement="left">
-              <n-descriptions-item label="PID">{{ w.pid || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="Heartbeat">
-                {{ w.lastHeartbeat ? formatTime(w.lastHeartbeat) : '-' }}
-              </n-descriptions-item>
-              <n-descriptions-item label="Issue">
-                {{ w.currentIssueId ? '#' + w.currentIssueId : '-' }}
-              </n-descriptions-item>
-              <n-descriptions-item v-if="getWorkerHealthStatus(w.workerId)" label="Health">
-                <n-tag :type="getWorkerHealthStatus(w.workerId) === 'healthy' ? 'success' : 'error'" size="tiny" :bordered="false">
+                <n-tag v-if="w.managed" :bordered="false" size="tiny" type="success">managed</n-tag>
+                <n-tag v-if="getWorkerHealthStatus(w.workerId) === 'healthy'" :bordered="false" size="tiny" type="success">healthy</n-tag>
+                <n-tag v-else-if="getWorkerHealthStatus(w.workerId)" :bordered="false" size="tiny" type="error">
                   {{ getWorkerHealthStatus(w.workerId) }}
                 </n-tag>
-              </n-descriptions-item>
-            </n-descriptions>
+              </div>
 
-            <!-- Logs section -->
-            <n-collapse v-model:expanded-names="expandedLogs[w.workerId]" style="margin-top: 8px">
-              <n-collapse-item title="Recent Logs" :name="w.workerId">
-                <div v-if="workerLogs[w.workerId]?.loading" style="padding: 8px; text-align: center">
-                  <n-spin size="small" />
+              <div class="worker-details">
+                <div class="detail-row">
+                  <span class="detail-label">PID</span>
+                  <span class="detail-value">{{ w.pid || '—' }}</span>
                 </div>
-                <div v-else-if="workerLogs[w.workerId]?.lines?.length" class="log-container">
-                  <pre class="log-pre">{{ workerLogs[w.workerId].lines.join('\n') }}</pre>
+                <div class="detail-row">
+                  <span class="detail-label">Heartbeat</span>
+                  <span class="detail-value">{{ w.lastHeartbeat ? formatTime(w.lastHeartbeat) : '—' }}</span>
                 </div>
-                <div v-else style="padding: 8px; color: #999; font-size: 12px">
-                  No log files found
+                <div class="detail-row">
+                  <span class="detail-label">Issue</span>
+                  <span class="detail-value">{{ w.currentIssueId ? '#' + w.currentIssueId : '—' }}</span>
                 </div>
-              </n-collapse-item>
-            </n-collapse>
+              </div>
 
-            <template #action>
-              <n-space v-if="w.managed" :size="8">
-                <n-button size="tiny" @click="stop(w.workerId)" :loading="stoppingId === w.workerId">Stop</n-button>
-                <n-button size="tiny" @click="restart(w.workerId)" :loading="restartingId === w.workerId">Restart</n-button>
+              <!-- Logs section -->
+              <n-collapse v-model:expanded-names="expandedLogs[w.workerId]" style="margin-top: 8px">
+                <n-collapse-item title="Recent Logs" :name="w.workerId">
+                  <div v-if="workerLogs[w.workerId]?.loading" style="padding: 8px; text-align: center">
+                    <n-spin size="small" />
+                  </div>
+                  <div v-else-if="workerLogs[w.workerId]?.lines?.length" class="log-container">
+                    <pre class="log-pre">{{ workerLogs[w.workerId].lines.join('\n') }}</pre>
+                  </div>
+                  <div v-else style="padding: 8px; color: #999; font-size: 12px">
+                    No log files found
+                  </div>
+                </n-collapse-item>
+              </n-collapse>
+            </div>
+
+            <template v-if="w.managed" #action>
+              <n-space :size="6" justify="end">
                 <n-button
-                  v-if="getWorkerHealthStatus(w.workerId) !== 'healthy'"
+                  v-if="getWorkerHealthStatus(w.workerId) !== 'healthy' && getWorkerHealthStatus(w.workerId) !== null"
                   size="tiny"
                   type="warning"
                   @click="recover(w.workerId)"
                   :loading="recoveringId === w.workerId"
                 >Recover</n-button>
-                <n-popconfirm @positive-click="deleteWorker(w.workerId)">
-                  <template #trigger>
-                    <n-button size="tiny" type="error" :loading="deletingId === w.workerId">Delete</n-button>
-                  </template>
-                  Delete worker {{ w.workerId }}? This will stop it if running and remove all registry entries.
-                </n-popconfirm>
-              </n-space>
-              <n-space v-else :size="8" align="center">
-                <n-text depth="3" style="font-size:12px">External - use taskkill to stop</n-text>
-                <n-popconfirm @positive-click="deleteWorker(w.workerId)">
-                  <template #trigger>
-                    <n-button size="tiny" type="error" :loading="deletingId === w.workerId">Delete</n-button>
-                  </template>
-                  Delete worker {{ w.workerId }}? This removes it from the registry and cleans up logs.
-                </n-popconfirm>
+                <n-button size="tiny" @click="stop(w.workerId)" :loading="stoppingId === w.workerId">Stop</n-button>
+                <n-button size="tiny" type="primary" @click="restart(w.workerId)" :loading="restartingId === w.workerId">Restart</n-button>
               </n-space>
             </template>
           </n-card>
@@ -452,5 +457,74 @@ onUnmounted(() => {
   color: #d4d4d4;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+/* Worker card layout */
+.worker-card {
+  transition: box-shadow 0.2s;
+}
+.worker-card:hover {
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+}
+
+.worker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+.worker-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.worker-header-right {
+  display: flex;
+  align-items: center;
+}
+.worker-id {
+  font-weight: 600;
+  font-size: 14px;
+  font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+  letter-spacing: 0.3px;
+}
+
+.delete-btn {
+  font-size: 12px;
+}
+
+.worker-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.worker-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.worker-details {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 16px;
+}
+.detail-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.detail-label {
+  color: #999;
+  min-width: 56px;
+  flex-shrink: 0;
+}
+.detail-value {
+  color: #555;
+  font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+  font-size: 11px;
 }
 </style>

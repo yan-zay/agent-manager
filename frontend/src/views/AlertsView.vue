@@ -10,6 +10,7 @@
           size="small"
           @update:value="onProjectChange"
         />
+        <n-button size="small" :loading="isRechecking" @click="handleRecheck">Recheck</n-button>
         <n-button size="small" @click="loadAlerts">Refresh</n-button>
       </n-space>
     </div>
@@ -82,6 +83,14 @@
         style="width: 180px"
         size="small"
       />
+      <n-select
+        v-model:value="filters.source"
+        placeholder="Source"
+        clearable
+        :options="sourceOptions"
+        style="width: 150px"
+        size="small"
+      />
     </n-space>
 
     <n-spin :show="isLoading">
@@ -114,12 +123,18 @@ interface Alert {
   worker_id: string | null;
   severity: 'info' | 'warn' | 'critical';
   category: string;
-  status: 'open' | 'acknowledged' | 'resolved';
+  source: string;
+  fingerprint: string | null;
+  status: 'open' | 'acknowledged' | 'resolved' | 'ignored';
   title: string;
   message: string;
   created_at: string;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
   resolved_at: string | null;
   resolved_by: string | null;
+  acknowledged_by: string | null;
+  resolution_note: string | null;
 }
 
 interface AlertSummary {
@@ -134,6 +149,7 @@ const message = useMessage();
 
 const alerts = ref<Alert[]>([]);
 const isLoading = ref(false);
+const isRechecking = ref(false);
 const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
@@ -148,12 +164,14 @@ const filters = reactive({
   status: null as string | null,
   severity: null as string | null,
   category: null as string | null,
+  source: null as string | null,
 });
 
 const statusOptions = [
   { label: 'Open', value: 'open' },
   { label: 'Acknowledged', value: 'acknowledged' },
   { label: 'Resolved', value: 'resolved' },
+  { label: 'Ignored', value: 'ignored' },
 ];
 
 const severityOptions = [
@@ -170,23 +188,35 @@ const categoryOptions = [
   { label: 'Config', value: 'config' },
 ];
 
+const sourceOptions = [
+  { label: 'Dispatcher', value: 'dispatcher' },
+  { label: 'Recheck', value: 'recheck' },
+  { label: 'Manual', value: 'manual' },
+];
+
 const severityColorMap: Record<string, 'error' | 'warning' | 'default'> = {
   critical: 'error',
   warn: 'warning',
   info: 'default',
 };
 
-const statusColorMap: Record<string, 'error' | 'warning' | 'success' | 'default'> = {
+const statusColorMap: Record<string, 'error' | 'warning' | 'success' | 'info' | 'default'> = {
   open: 'warning',
-  acknowledged: 'default',
+  acknowledged: 'info',
   resolved: 'success',
+  ignored: 'default',
 };
+
+function formatTime(value: string | null): string {
+  if (!value) return '-';
+  return new Date(value).toLocaleString('zh-CN', { hour12: false });
+}
 
 const columns: DataTableColumns<Alert> = [
   {
     title: 'Severity',
     key: 'severity',
-    width: 100,
+    width: 90,
     render(row) {
       return h(NTag, {
         type: severityColorMap[row.severity] || 'default',
@@ -198,7 +228,15 @@ const columns: DataTableColumns<Alert> = [
   {
     title: 'Category',
     key: 'category',
-    width: 130,
+    width: 120,
+  },
+  {
+    title: 'Source',
+    key: 'source',
+    width: 90,
+    render(row) {
+      return h(NTag, { size: 'small', bordered: false }, { default: () => row.source || 'dispatcher' });
+    },
   },
   {
     title: 'Title',
@@ -218,24 +256,70 @@ const columns: DataTableColumns<Alert> = [
     },
   },
   {
-    title: 'Created',
-    key: 'created_at',
+    title: 'First Seen',
+    key: 'first_seen_at',
     width: 160,
     render(row) {
-      return new Date(row.created_at).toLocaleString('zh-CN', { hour12: false });
+      return formatTime(row.first_seen_at);
+    },
+  },
+  {
+    title: 'Last Seen',
+    key: 'last_seen_at',
+    width: 160,
+    render(row) {
+      return formatTime(row.last_seen_at);
+    },
+  },
+  {
+    title: 'Ack By',
+    key: 'acknowledged_by',
+    width: 100,
+    render(row) {
+      if (row.status === 'acknowledged' && row.acknowledged_by) {
+        return row.acknowledged_by;
+      }
+      return '';
     },
   },
   {
     title: 'Actions',
     key: 'actions',
-    width: 100,
+    width: 220,
     render(row) {
-      if (row.status === 'resolved') return null;
-      return h(NButton, {
-        size: 'tiny',
-        type: 'primary',
-        onClick: () => handleResolve(row.id),
-      }, { default: () => 'Resolve' });
+      if (row.status === 'resolved' || row.status === 'ignored') return null;
+
+      const buttons: ReturnType<typeof h>[] = [];
+
+      if (row.status === 'open') {
+        buttons.push(
+          h(NButton, {
+            size: 'tiny',
+            type: 'info',
+            style: 'margin-right: 6px',
+            onClick: () => handleAcknowledge(row.id),
+          }, { default: () => 'Ack' })
+        );
+      }
+
+      buttons.push(
+        h(NButton, {
+          size: 'tiny',
+          type: 'primary',
+          style: 'margin-right: 6px',
+          onClick: () => handleResolve(row.id),
+        }, { default: () => 'Resolve' })
+      );
+
+      buttons.push(
+        h(NButton, {
+          size: 'tiny',
+          type: 'warning',
+          onClick: () => handleIgnore(row.id),
+        }, { default: () => 'Ignore' })
+      );
+
+      return h(NSpace, { size: 4 }, { default: () => buttons });
     },
   },
 ];
@@ -259,6 +343,7 @@ async function loadAlerts() {
     if (filters.status) params.status = filters.status;
     if (filters.severity) params.severity = filters.severity;
     if (filters.category) params.category = filters.category;
+    if (filters.source) params.source = filters.source;
 
     const [alertsRes, summaryRes] = await Promise.all([
       api.getAlerts(params),
@@ -290,6 +375,56 @@ async function handleResolve(id: number) {
     }
   } catch (err) {
     message.error(err instanceof Error ? err.message : 'Failed');
+  }
+}
+
+async function handleAcknowledge(id: number) {
+  try {
+    const res = await api.acknowledgeAlert(id, 'user');
+    if (res.success) {
+      message.success('Alert acknowledged');
+      await loadAlerts();
+    } else {
+      message.error(res.error || 'Failed to acknowledge alert');
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : 'Failed');
+  }
+}
+
+async function handleIgnore(id: number) {
+  try {
+    const res = await api.ignoreAlert(id);
+    if (res.success) {
+      message.success('Alert ignored');
+      await loadAlerts();
+    } else {
+      message.error(res.error || 'Failed to ignore alert');
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : 'Failed');
+  }
+}
+
+async function handleRecheck() {
+  if (!projectsStore.currentProjectId) {
+    message.warning('Select a project first');
+    return;
+  }
+  isRechecking.value = true;
+  try {
+    const res = await api.recheckAlerts(projectsStore.currentProjectId);
+    if (res.success) {
+      const created = (res.data as { created: number })?.created ?? 0;
+      message.success(`Recheck complete: ${created} alert(s) generated`);
+      await loadAlerts();
+    } else {
+      message.error(res.error || 'Recheck failed');
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : 'Recheck failed');
+  } finally {
+    isRechecking.value = false;
   }
 }
 

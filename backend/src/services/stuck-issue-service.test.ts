@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 
 // --- Mock db module via require.cache ---
-const mockQuery = mock.fn();
-const mockQueryOne = mock.fn();
-const mockExecute = mock.fn();
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const mockQuery = mock.fn() as any;
+const mockQueryOne = mock.fn() as any;
+const mockExecute = mock.fn() as any;
 
 const dbPath = require.resolve('../db');
 require.cache[dbPath] = {
@@ -20,7 +21,7 @@ require.cache[dbPath] = {
 } as NodeModule;
 
 // --- Mock project-config-service via require.cache ---
-const mockGetEffectiveConfig = mock.fn();
+const mockGetEffectiveConfig = mock.fn() as any;
 
 const configPath = require.resolve('./project-config-service');
 require.cache[configPath] = {
