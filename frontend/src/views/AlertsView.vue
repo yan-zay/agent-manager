@@ -265,10 +265,9 @@ async function loadAlerts() {
       api.getAlertSummary(projectsStore.currentProjectId || undefined),
     ]);
 
-    if (alertsRes.success && alertsRes.data) {
-      const data = alertsRes.data as { alerts: Alert[]; total: number };
-      alerts.value = data.alerts || [];
-      total.value = data.total || 0;
+    if (alertsRes.success) {
+      alerts.value = (alertsRes.data as Alert[]) || [];
+      total.value = alertsRes.meta?.total || 0;
     }
     if (summaryRes.success && summaryRes.data) {
       summary.value = summaryRes.data as AlertSummary;

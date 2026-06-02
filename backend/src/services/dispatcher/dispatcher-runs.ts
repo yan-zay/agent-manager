@@ -31,11 +31,10 @@ export interface CycleRecordParams {
  * 记录 dispatcher 启动
  */
 export async function recordRunStart(params: RunStartParams): Promise<void> {
-  const now = new Date().toISOString().slice(0, 23).replace('T', ' ');
   await execute(
     `INSERT INTO dispatcher_runs (run_id, project_id, status, started_at, created_at)
-     VALUES (?, ?, 'running', ?, ?)`,
-    [params.runId, params.projectId, now, now]
+     VALUES (?, ?, 'running', NOW(3), NOW(3))`,
+    [params.runId, params.projectId]
   );
 }
 
@@ -43,16 +42,15 @@ export async function recordRunStart(params: RunStartParams): Promise<void> {
  * 记录 dispatcher 停止
  */
 export async function recordRunStop(params: RunStopParams): Promise<void> {
-  const now = new Date().toISOString().slice(0, 23).replace('T', ' ');
   await execute(
     `UPDATE dispatcher_runs
      SET status = 'stopped',
-         stopped_at = ?,
-         duration_ms = TIMESTAMPDIFF(MICROSECOND, started_at, ?) / 1000,
+         stopped_at = NOW(3),
+         duration_ms = TIMESTAMPDIFF(MICROSECOND, started_at, NOW(3)) / 1000,
          stopped_by = ?,
          stop_reason = ?
      WHERE run_id = ? AND status = 'running'`,
-    [now, now, params.stoppedBy, params.stopReason || null, params.runId]
+    [params.stoppedBy, params.stopReason || null, params.runId]
   );
 }
 
@@ -60,16 +58,15 @@ export async function recordRunStop(params: RunStopParams): Promise<void> {
  * 记录 dispatcher 运行失败
  */
 export async function recordRunFailure(runId: string, error: string): Promise<void> {
-  const now = new Date().toISOString().slice(0, 23).replace('T', ' ');
   await execute(
     `UPDATE dispatcher_runs
      SET status = 'failed',
-         stopped_at = ?,
-         duration_ms = TIMESTAMPDIFF(MICROSECOND, started_at, ?) / 1000,
+         stopped_at = NOW(3),
+         duration_ms = TIMESTAMPDIFF(MICROSECOND, started_at, NOW(3)) / 1000,
          stopped_by = 'crash',
          stop_reason = ?
      WHERE run_id = ? AND status = 'running'`,
-    [now, now, error, runId]
+    [error, runId]
   );
 }
 
@@ -93,17 +90,13 @@ export async function updateRunStats(
  * 记录循环明细
  */
 export async function recordCycle(params: CycleRecordParams): Promise<void> {
-  // Convert ISO datetime to MySQL datetime(3) format
-  const mysqlDatetime = new Date(params.startedAt).toISOString().slice(0, 23).replace('T', ' ');
-
   await execute(
     `INSERT INTO dispatcher_cycles
      (run_id, cycle_index, started_at, duration_ms, actions_taken, errors, queue_snapshot, error_details)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, NOW(3), ?, ?, ?, ?, ?)`,
     [
       params.runId,
       params.cycleIndex,
-      mysqlDatetime,
       params.durationMs,
       params.actionsTaken,
       params.errors,

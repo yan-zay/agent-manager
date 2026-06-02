@@ -1,5 +1,7 @@
 -- V3.3: Alerts and worker health tables
 
+USE ai_factory;
+
 CREATE TABLE IF NOT EXISTS workflow_alerts (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   project_id VARCHAR(64) NOT NULL,

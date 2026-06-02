@@ -1,14 +1,14 @@
 import { Router, Request, Response } from 'express';
 import { listAlerts, resolveAlert, getAlertSummary } from '../services/alert-service';
 import { success, error, paginated } from '../utils/result';
-import { getErrorMessage, getErrorStatus, parsePositiveInt } from '../utils/http';
+import { getErrorMessage, getErrorStatus, parsePositiveInt, parseNonNegativeInt } from '../utils/http';
 
 export const alertsRouter = Router();
 
 alertsRouter.get('/', async (req: Request, res: Response) => {
   try {
     const limit = parsePositiveInt(req.query.limit, { name: 'limit', defaultValue: 50, max: 200 });
-    const offset = parsePositiveInt(req.query.offset, { name: 'offset', defaultValue: 0 });
+    const offset = parseNonNegativeInt(req.query.offset, { name: 'offset', defaultValue: 0 });
 
     const result = await listAlerts({
       project_id: req.query.project_id as string,

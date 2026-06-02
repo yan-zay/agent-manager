@@ -390,63 +390,79 @@ async function executeCycle(config: DispatcherConfig, runId: string, updateGloba
     }
   }
 
-  // 7. Health checks (stuck issues, worker health)
+  // 7. Health checks (stuck issues, worker health) — skip alert creation in dry-run mode
   let alertCount = 0;
-  try {
-    const stuckIssues = await detectStuckIssues(config.projectId);
-    for (const si of stuckIssues) {
-      const title = `Stuck: ${si.workflow_state} #${si.issue_id}`;
-      const isDup = await dedupeAlert(config.projectId, 'stuck-issue', title);
-      if (!isDup) {
-        await createAlert({
-          project_id: config.projectId,
-          issue_id: si.issue_id,
-          severity: si.stuck_duration_minutes > 120 ? 'critical' : 'warn',
-          category: 'stuck-issue',
-          title,
-          message: `Issue #${si.issue_id} has been in ${si.workflow_state} for ${si.stuck_duration_minutes} minutes. ${si.reason}`,
-        });
-        alertCount++;
+  if (!config.dryRun) {
+    try {
+      const stuckIssues = await detectStuckIssues(config.projectId);
+      for (const si of stuckIssues) {
+        const title = `Stuck: ${si.workflow_state} #${si.issue_id}`;
+        const isDup = await dedupeAlert(config.projectId, 'stuck-issue', title);
+        if (!isDup) {
+          await createAlert({
+            project_id: config.projectId,
+            issue_id: si.issue_id,
+            severity: si.stuck_duration_minutes > 120 ? 'critical' : 'warn',
+            category: 'stuck-issue',
+            title,
+            message: `Issue #${si.issue_id} has been in ${si.workflow_state} for ${si.stuck_duration_minutes} minutes. ${si.reason}`,
+          });
+          alertCount++;
+        }
       }
+    } catch (err) {
+      // Non-fatal
+      emitDispatcherEvent({
+        runId,
+        projectId: config.projectId,
+        level: 'warn',
+        category: 'error',
+        message: `Stuck issue detection error: ${err instanceof Error ? err.message : String(err)}`,
+      });
     }
-  } catch (err) {
-    // Non-fatal
-    emitDispatcherEvent({
-      runId,
-      projectId: config.projectId,
-      level: 'warn',
-      category: 'error',
-      message: `Stuck issue detection error: ${err instanceof Error ? err.message : String(err)}`,
-    });
-  }
 
-  try {
-    const healthIssues = await checkWorkerHealth(config.projectId);
-    for (const hi of healthIssues) {
-      const title = `Worker ${hi.issue_type}: ${hi.worker_id}`;
-      const isDup = await dedupeAlert(config.projectId, 'worker-health', title);
-      if (!isDup) {
-        await createAlert({
-          project_id: config.projectId,
-          worker_id: hi.worker_id,
-          severity: hi.issue_type === 'process_died' ? 'critical' : 'warn',
-          category: 'worker-health',
-          title,
-          message: hi.message,
-          payload: hi.details,
-        });
-        alertCount++;
+    try {
+      const healthIssues = await checkWorkerHealth(config.projectId);
+      for (const hi of healthIssues) {
+        const title = `Worker ${hi.issue_type}: ${hi.worker_id}`;
+        const isDup = await dedupeAlert(config.projectId, 'worker-health', title);
+        if (!isDup) {
+          await createAlert({
+            project_id: config.projectId,
+            worker_id: hi.worker_id,
+            severity: hi.issue_type === 'process_died' ? 'critical' : 'warn',
+            category: 'worker-health',
+            title,
+            message: hi.message,
+            payload: hi.details,
+          });
+          alertCount++;
+        }
       }
+    } catch (err) {
+      // Non-fatal
+      emitDispatcherEvent({
+        runId,
+        projectId: config.projectId,
+        level: 'warn',
+        category: 'error',
+        message: `Worker health check error: ${err instanceof Error ? err.message : String(err)}`,
+      });
     }
-  } catch (err) {
-    // Non-fatal
-    emitDispatcherEvent({
-      runId,
-      projectId: config.projectId,
-      level: 'warn',
-      category: 'error',
-      message: `Worker health check error: ${err instanceof Error ? err.message : String(err)}`,
-    });
+  } else {
+    // Dry-run: emit detection results as events only
+    try {
+      const stuckIssues = await detectStuckIssues(config.projectId);
+      if (stuckIssues.length > 0) {
+        emitDispatcherEvent({
+          runId,
+          projectId: config.projectId,
+          level: 'info',
+          category: 'stuck-issue',
+          message: `[dry-run] Found ${stuckIssues.length} stuck issues (alerts not created)`,
+        });
+      }
+    } catch { /* non-fatal */ }
   }
 
   // 8. Capture queue snapshot

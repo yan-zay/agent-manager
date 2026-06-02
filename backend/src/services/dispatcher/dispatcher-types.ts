@@ -12,7 +12,9 @@ export type DispatcherEventCategory =
   | 'worker-supervisor'
   | 'queue'
   | 'lock'
-  | 'error';
+  | 'error'
+  | 'stuck-issue'
+  | 'worker-health';
 
 export interface DispatcherEvent {
   id?: number;

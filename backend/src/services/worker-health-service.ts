@@ -25,11 +25,14 @@ export async function checkWorkerHealth(projectId: string): Promise<WorkerHealth
   const now = Date.now();
 
   for (const worker of workers) {
-    // Skip workers from other projects
+    // Skip external (non-managed) workers — they are not under our control
+    if (!worker.managed) continue;
+
+    // Skip workers from other projects (only check workers belonging to this project)
     if (worker.projectId && worker.projectId !== projectId) continue;
 
     // 1. Process died — managed worker with dead PID
-    if (worker.managed && worker.pid && worker.status === 'stopped') {
+    if (worker.pid && worker.status === 'stopped') {
       issues.push({
         worker_id: worker.workerId,
         role: worker.role,
@@ -93,7 +96,7 @@ export async function getWorkerHealthSummary(projectId: string): Promise<{
   issues: WorkerHealthIssue[];
 }> {
   const workers = await getAllWorkers();
-  const projectWorkers = workers.filter(w => !w.projectId || w.projectId === projectId);
+  const projectWorkers = workers.filter(w => w.managed && (!w.projectId || w.projectId === projectId));
   const issues = await checkWorkerHealth(projectId);
 
   return {
