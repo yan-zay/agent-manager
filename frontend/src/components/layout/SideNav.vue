@@ -47,6 +47,7 @@ function renderIcon(emoji: string) {
 const menuOptions: MenuOption[] = [
   { label: 'Dashboard', key: '/', icon: renderIcon('📊') },
   { label: 'Dispatcher', key: '/dispatcher', icon: renderIcon('🚀') },
+  { label: 'Preflight', key: '/preflight', icon: renderIcon('✅') },
   { label: 'Issues', key: '/issues', icon: renderIcon('📋') },
   { label: 'Workers', key: '/workers', icon: renderIcon('🖥️') },
   { label: 'Alerts', key: '/alerts', icon: renderIcon('🔔') },

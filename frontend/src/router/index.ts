@@ -75,6 +75,11 @@ const router = createRouter({
       name: 'alerts',
       component: () => import('../views/AlertsView.vue'),
     },
+    {
+      path: '/preflight',
+      name: 'preflight',
+      component: () => import('../views/PreflightView.vue'),
+    },
   ],
 });
 

@@ -131,6 +131,11 @@ export function useApi() {
     resolveAlert: (id: number, resolvedBy: string) =>
       request(`/alerts/${id}/resolve`, { method: 'POST', body: JSON.stringify({ resolved_by: resolvedBy }) }),
 
+    // Preflight
+    runPreflight: (projectId: string) =>
+      request('/preflight/run', { method: 'POST', body: JSON.stringify({ project_id: projectId }) }),
+    getPreflightResults: () => request('/preflight'),
+
     // Issue retry
     retryIssue: (id: number, reason: string) =>
       request(`/issues/${id}/retry`, { method: 'POST', body: JSON.stringify({ reason }) }),
