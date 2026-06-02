@@ -233,11 +233,11 @@ const filteredWorkers = computed(() => {
 });
 
 const filteredStoppedCount = computed(() =>
-  filteredWorkers.value.filter(w => w.status === 'stopped').length
+  store.workers.filter(w => w.status === 'stopped').length
 );
 
 const allStoppedSelected = computed(() => {
-  const stopped = filteredWorkers.value.filter(w => w.status === 'stopped');
+  const stopped = store.workers.filter(w => w.status === 'stopped');
   return stopped.length > 0 && stopped.every(w => selectedIds.has(w.workerId));
 });
 
@@ -388,17 +388,17 @@ function exitSelectionMode() {
 }
 
 function selectStopped() {
-  const stoppedInView = filteredWorkers.value.filter(w => w.status === 'stopped');
-  const allSelected = stoppedInView.length > 0 && stoppedInView.every(w => selectedIds.has(w.workerId));
+  const stoppedWorkers = store.workers.filter(w => w.status === 'stopped');
+  const allSelected = stoppedWorkers.length > 0 && stoppedWorkers.every(w => selectedIds.has(w.workerId));
 
   if (allSelected) {
     // Already all selected — deselect them
-    for (const w of stoppedInView) {
+    for (const w of stoppedWorkers) {
       selectedIds.delete(w.workerId);
     }
   } else {
-    // Select all stopped in current view
-    for (const w of stoppedInView) {
+    // Select all stopped workers
+    for (const w of stoppedWorkers) {
       selectedIds.add(w.workerId);
     }
   }

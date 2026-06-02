@@ -136,8 +136,8 @@
     <!-- Worker Pool -->
     <n-card title="Worker Pool" size="small" class="section-card">
       <n-space>
-        <n-tag type="info" size="medium">B desired: {{ config?.maxDevWorkers ?? '—' }}</n-tag>
-        <n-tag type="success" size="medium">C desired: {{ config?.maxReviewWorkers ?? '—' }}</n-tag>
+        <n-tag type="info" size="medium">B desired: {{ projectConfig?.workers?.b_count ?? '—' }}</n-tag>
+        <n-tag type="success" size="medium">C desired: {{ projectConfig?.workers?.c_count ?? '—' }}</n-tag>
       </n-space>
     </n-card>
 
@@ -244,7 +244,7 @@ const dispatcherStatus = ref<DispatcherStatusSnapshot>({
 const events = ref<DispatcherEvent[]>([]);
 const queueStates = ref<Record<string, number>>({});
 const queueExpiredClaims = ref(0);
-const config = ref<DispatcherConfig | null>(null);
+const projectConfig = ref<{ workers: { b_count: number; c_count: number } } | null>(null);
 const actionLoading = ref<string | null>(null);
 const autoScroll = ref(true);
 const levelFilter = ref('info');
@@ -450,9 +450,10 @@ async function loadRecentEvents() {
 
 async function loadConfig() {
   try {
-    const res = await api.getDispatcherConfig();
+    const projectId = projectsStore.currentProjectId || 'ZTSB';
+    const res = await api.getEffectiveProjectConfig(projectId);
     if (res.success && res.data) {
-      config.value = res.data as DispatcherConfig;
+      projectConfig.value = res.data as { workers: { b_count: number; c_count: number } };
     }
   } catch { /* ignore */ }
 }
