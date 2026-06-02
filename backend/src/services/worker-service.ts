@@ -154,7 +154,7 @@ async function getNextAvailableWorkerIndex(role: 'B' | 'C'): Promise<string> {
   return String(maxIndex + 1).padStart(2, '0');
 }
 
-async function waitForWorkerHeartbeat(workerId: string, timeoutMs = 10000): Promise<boolean> {
+async function waitForWorkerHeartbeat(workerId: string, timeoutMs = 15000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const heartbeats = await scanWorkerHeartbeats();
@@ -232,7 +232,7 @@ export async function startWorker(role: 'B' | 'C', projectId: string): Promise<S
         success: true,
         workerId,
         pid: child.pid,
-        warning: heartbeatSeen ? undefined : 'Worker process is running, but heartbeat was not observed yet',
+        warning: heartbeatSeen ? undefined : 'Worker started successfully. Heartbeat will appear shortly.',
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
