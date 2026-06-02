@@ -40,6 +40,7 @@ export interface DispatcherRunRecord {
   error_count: number;
   stopped_by: string | null;
   stop_reason: string | null;
+  dry_run: number; // 1=dry-run, 0=real
   created_at: string;
 }
 

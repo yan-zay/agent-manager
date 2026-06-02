@@ -18,6 +18,7 @@ import {
   captureQueueSnapshot,
   getRuns,
   getRun,
+  getRunDetail,
   getRunCycles,
   getGitHubApiStats,
 } from '../services/dispatcher/dispatcher-service';
@@ -198,11 +199,11 @@ dispatcherRouter.get('/runs', async (req, res, next) => {
 dispatcherRouter.get('/runs/:runId', async (req, res, next) => {
   try {
     const { runId } = req.params;
-    const run = await getRun(runId);
-    if (!run) {
+    const detail = await getRunDetail(runId);
+    if (!detail) {
       throw new HttpError(404, 'Run not found');
     }
-    res.json(success(run));
+    res.json(success(detail));
   } catch (err) {
     next(err);
   }
@@ -216,8 +217,13 @@ dispatcherRouter.get('/runs/:runId/cycles', async (req, res, next) => {
     if (!run) {
       throw new HttpError(404, 'Run not found');
     }
-    const cycles = await getRunCycles(runId);
-    res.json(success(cycles));
+    const { limit, offset } = req.query;
+    const result = await getRunCycles(
+      runId,
+      limit ? parsePositiveInt(limit, { name: 'limit', defaultValue: 50, max: 200 }) : 50,
+      offset != null ? parseNonNegativeInt(offset, { name: 'offset', defaultValue: 0 }) : 0
+    );
+    res.json(success(result));
   } catch (err) {
     next(err);
   }

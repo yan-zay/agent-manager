@@ -14,8 +14,20 @@
 
     <n-spin :show="loading">
       <template v-if="run">
-        <!-- Run Info Card -->
-        <n-card title="Run Information" size="small" style="margin-top: 16px;">
+        <!-- Dry-Run Banner -->
+        <n-alert
+          v-if="run.dry_run"
+          title="Dry Run"
+          type="warning"
+          :bordered="true"
+          style="margin-top: 16px;"
+        >
+          This was a dry-run. No real actions were taken on GitHub or workers.
+          All actions shown below are simulated predictions of what would happen.
+        </n-alert>
+
+        <!-- Run Summary Card -->
+        <n-card title="Run Summary" size="small" style="margin-top: 16px;">
           <n-descriptions bordered :column="4" size="small">
             <n-descriptions-item label="Run ID">
               <n-text code>{{ run.run_id }}</n-text>
@@ -28,8 +40,24 @@
                 {{ run.status }}
               </n-tag>
             </n-descriptions-item>
+            <n-descriptions-item label="Mode">
+              <n-tag :type="run.dry_run ? 'warning' : 'success'" size="small">
+                {{ run.dry_run ? 'Dry Run' : 'Real Run' }}
+              </n-tag>
+            </n-descriptions-item>
             <n-descriptions-item label="Duration">
-              {{ formatDuration(run.duration_ms) }}
+              {{ formatDuration(summary.durationMs) }}
+            </n-descriptions-item>
+            <n-descriptions-item label="Total Cycles">
+              {{ summary.totalCycles }}
+            </n-descriptions-item>
+            <n-descriptions-item label="Total Actions">
+              {{ summary.totalActions }}
+            </n-descriptions-item>
+            <n-descriptions-item label="Total Errors">
+              <n-tag :type="summary.totalErrors > 0 ? 'error' : 'default'" size="small">
+                {{ summary.totalErrors }}
+              </n-tag>
             </n-descriptions-item>
             <n-descriptions-item label="Started At">
               {{ formatTime(run.started_at) }}
@@ -43,22 +71,45 @@
             <n-descriptions-item label="Stop Reason">
               {{ run.stop_reason || '—' }}
             </n-descriptions-item>
-            <n-descriptions-item label="Cycles">
-              {{ run.cycle_count }}
-            </n-descriptions-item>
-            <n-descriptions-item label="Actions">
-              {{ run.action_count }}
-            </n-descriptions-item>
-            <n-descriptions-item label="Errors">
-              <n-tag :type="run.error_count > 0 ? 'error' : 'default'" size="small">
-                {{ run.error_count }}
-              </n-tag>
-            </n-descriptions-item>
           </n-descriptions>
+
+          <!-- Event Level Counts -->
+          <div v-if="eventCountsByLevel.length > 0" style="margin-top: 12px;">
+            <n-text depth="3" style="font-size: 12px; margin-right: 8px;">Events by level:</n-text>
+            <n-space :size="6" inline>
+              <n-tag
+                v-for="ec in eventCountsByLevel"
+                :key="ec.level"
+                :type="getLevelTagType(ec.level)"
+                size="small"
+              >
+                {{ ec.level }}: {{ ec.count }}
+              </n-tag>
+            </n-space>
+          </div>
+
+          <!-- Latest Cycle Info -->
+          <div v-if="latestCycle" style="margin-top: 12px;">
+            <n-text depth="3" style="font-size: 12px; margin-right: 8px;">Latest cycle:</n-text>
+            <n-text>
+              #{{ latestCycle.cycle_index }}
+              &middot; {{ formatDuration(latestCycle.duration_ms) }}
+              &middot; {{ latestCycle.actions_taken }} actions
+              <n-tag v-if="latestCycle.errors > 0" type="error" size="small" style="margin-left: 4px;">
+                {{ latestCycle.errors }} errors
+              </n-tag>
+            </n-text>
+          </div>
         </n-card>
 
         <!-- Cycles Table -->
         <n-card title="Cycles" size="small" style="margin-top: 16px;">
+          <template #header-extra>
+            <n-text depth="3" style="font-size: 12px;">
+              Total: {{ cyclesTotal }}
+            </n-text>
+          </template>
+
           <n-data-table
             :columns="cycleColumns"
             :data="cycles"
@@ -67,9 +118,20 @@
             size="small"
             :max-height="400"
           />
+
+          <n-space justify="end" style="margin-top: 8px;">
+            <n-pagination
+              v-model:page="cyclesPage"
+              :page-size="cyclesPageSize"
+              :item-count="cyclesTotal"
+              :page-slot="5"
+              size="small"
+              @update:page="loadCycles"
+            />
+          </n-space>
         </n-card>
 
-        <!-- Events -->
+        <!-- Events Timeline -->
         <n-card title="Events" size="small" style="margin-top: 16px;">
           <template #header-extra>
             <n-space align="center">
@@ -79,6 +141,14 @@
                 placeholder="All levels"
                 clearable
                 style="width: 140px;"
+                size="small"
+              />
+              <n-select
+                v-model:value="eventCategoryFilter"
+                :options="categoryOptions"
+                placeholder="All categories"
+                clearable
+                style="width: 180px;"
                 size="small"
               />
               <n-text depth="3" style="font-size: 12px;">
@@ -124,7 +194,7 @@
 <script setup lang="ts">
 import { ref, onMounted, watch, h } from 'vue';
 import { useRoute } from 'vue-router';
-import { NTag, NButton, NModal, NCard, NCode } from 'naive-ui';
+import { NTag, NButton, NModal, NCard, NCode, NAlert } from 'naive-ui';
 import type { DataTableColumns } from 'naive-ui';
 import dayjs from 'dayjs';
 import { useApi } from '../composables/useApi';
@@ -142,7 +212,15 @@ interface RunRecord {
   error_count: number;
   stopped_by: string | null;
   stop_reason: string | null;
+  dry_run: number;
   created_at: string;
+}
+
+interface RunSummary {
+  totalCycles: number;
+  totalActions: number;
+  totalErrors: number;
+  durationMs: number | null;
 }
 
 interface CycleRecord {
@@ -168,20 +246,42 @@ interface EventRecord {
   createdAt: string;
 }
 
+interface EventLevelCount {
+  level: string;
+  count: number;
+}
+
+interface RunDetailResponse {
+  run: RunRecord;
+  summary: RunSummary;
+  latestCycle: CycleRecord | null;
+  eventCountsByLevel: EventLevelCount[];
+}
+
 const route = useRoute();
 const api = useApi();
 
 const run = ref<RunRecord | null>(null);
+const summary = ref<RunSummary>({ totalCycles: 0, totalActions: 0, totalErrors: 0, durationMs: null });
+const latestCycle = ref<CycleRecord | null>(null);
+const eventCountsByLevel = ref<EventLevelCount[]>([]);
+
 const cycles = ref<CycleRecord[]>([]);
+const cyclesTotal = ref(0);
+const cyclesPage = ref(1);
+const cyclesPageSize = 20;
+
 const events = ref<EventRecord[]>([]);
 const eventsTotal = ref(0);
+const eventsPage = ref(1);
+const eventsPageSize = 30;
+
 const loading = ref(false);
 const cyclesLoading = ref(false);
 const eventsLoading = ref(false);
 const pageError = ref<string | null>(null);
 const eventLevelFilter = ref<string | null>(null);
-const eventsPage = ref(1);
-const eventsPageSize = 30;
+const eventCategoryFilter = ref<string | null>(null);
 
 // Modal state for JSON viewing
 const showJsonModal = ref(false);
@@ -194,6 +294,21 @@ const levelOptions = [
   { label: 'Event', value: 'event' },
   { label: 'Warn', value: 'warn' },
   { label: 'Error', value: 'error' },
+];
+
+const categoryOptions = [
+  { label: 'Lifecycle', value: 'lifecycle' },
+  { label: 'GitHub Sync', value: 'github-sync' },
+  { label: 'Label Sync', value: 'label-sync' },
+  { label: 'Claim Recovery', value: 'claim-recovery' },
+  { label: 'Changes Recovery', value: 'changes-recovery' },
+  { label: 'Merge Sync', value: 'merge-sync' },
+  { label: 'Worker Supervisor', value: 'worker-supervisor' },
+  { label: 'Queue', value: 'queue' },
+  { label: 'Lock', value: 'lock' },
+  { label: 'Error', value: 'error' },
+  { label: 'Stuck Issue', value: 'stuck-issue' },
+  { label: 'Worker Health', value: 'worker-health' },
 ];
 
 function getStatusTagType(status: string): 'success' | 'error' | 'default' {
@@ -228,18 +343,6 @@ function formatDuration(ms: number | null): string {
 function formatTime(iso: string | null): string {
   if (!iso) return '—';
   return dayjs(iso).format('YYYY-MM-DD HH:mm:ss');
-}
-
-function formatJsonSafe(value: unknown): string {
-  if (value == null) return '—';
-  if (typeof value === 'string') {
-    try {
-      return JSON.stringify(JSON.parse(value), null, 2);
-    } catch {
-      return value;
-    }
-  }
-  return JSON.stringify(value, null, 2);
 }
 
 const cycleColumns: DataTableColumns<CycleRecord> = [
@@ -286,6 +389,12 @@ const cycleColumns: DataTableColumns<CycleRecord> = [
 
 const eventColumns: DataTableColumns<EventRecord> = [
   {
+    title: 'Time',
+    key: 'createdAt',
+    width: 160,
+    render: (row) => formatTime(row.createdAt),
+  },
+  {
     title: 'Level',
     key: 'level',
     width: 80,
@@ -294,7 +403,7 @@ const eventColumns: DataTableColumns<EventRecord> = [
   {
     title: 'Category',
     key: 'category',
-    width: 120,
+    width: 140,
   },
   {
     title: 'Message',
@@ -302,10 +411,12 @@ const eventColumns: DataTableColumns<EventRecord> = [
     ellipsis: { tooltip: true },
   },
   {
-    title: 'Time',
-    key: 'createdAt',
-    width: 160,
-    render: (row) => formatTime(row.createdAt),
+    title: '',
+    key: 'actions',
+    width: 50,
+    render: (row) => row.payload
+      ? h(NButton, { size: 'tiny', text: true, type: 'info', onClick: () => showJson('Event Payload', row.payload) }, () => '...')
+      : null,
   },
 ];
 
@@ -316,7 +427,11 @@ async function loadRun() {
     const runId = route.params.runId as string;
     const res = await api.getDispatcherRun(runId);
     if (res.success && res.data) {
-      run.value = res.data as RunRecord;
+      const data = res.data as RunDetailResponse;
+      run.value = data.run;
+      summary.value = data.summary;
+      latestCycle.value = data.latestCycle;
+      eventCountsByLevel.value = data.eventCountsByLevel || [];
     } else {
       pageError.value = res.error || 'Run not found';
     }
@@ -331,9 +446,14 @@ async function loadCycles() {
   cyclesLoading.value = true;
   try {
     const runId = route.params.runId as string;
-    const res = await api.getDispatcherRunCycles(runId);
-    if (res.success && Array.isArray(res.data)) {
-      cycles.value = res.data as CycleRecord[];
+    const res = await api.getDispatcherRunCycles(runId, {
+      limit: cyclesPageSize,
+      offset: (cyclesPage.value - 1) * cyclesPageSize,
+    });
+    if (res.success && res.data) {
+      const data = res.data as { cycles: CycleRecord[]; total: number };
+      cycles.value = data.cycles;
+      cyclesTotal.value = data.total;
     }
   } catch {
     // ignore
@@ -348,6 +468,7 @@ async function loadEvents() {
     const runId = route.params.runId as string;
     const res = await api.getDispatcherRunEvents(runId, {
       level: eventLevelFilter.value || undefined,
+      category: eventCategoryFilter.value || undefined,
       limit: eventsPageSize,
       offset: (eventsPage.value - 1) * eventsPageSize,
     });
@@ -364,6 +485,11 @@ async function loadEvents() {
 }
 
 watch(eventLevelFilter, () => {
+  eventsPage.value = 1;
+  loadEvents();
+});
+
+watch(eventCategoryFilter, () => {
   eventsPage.value = 1;
   loadEvents();
 });

@@ -8,6 +8,24 @@ export type { DispatcherRunRecord as DispatcherRun, DispatcherCycleRecord as Dis
 export interface RunStartParams {
   runId: string;
   projectId: string;
+  dryRun?: boolean;
+}
+
+export interface EventLevelCount {
+  level: string;
+  count: number;
+}
+
+export interface RunDetail {
+  run: DispatcherRunRecord;
+  summary: {
+    totalCycles: number;
+    totalActions: number;
+    totalErrors: number;
+    durationMs: number | null;
+  };
+  latestCycle: DispatcherCycleRecord | null;
+  eventCountsByLevel: EventLevelCount[];
 }
 
 export interface RunStopParams {
@@ -32,9 +50,9 @@ export interface CycleRecordParams {
  */
 export async function recordRunStart(params: RunStartParams): Promise<void> {
   await execute(
-    `INSERT INTO dispatcher_runs (run_id, project_id, status, started_at, created_at)
-     VALUES (?, ?, 'running', NOW(3), NOW(3))`,
-    [params.runId, params.projectId]
+    `INSERT INTO dispatcher_runs (run_id, project_id, status, dry_run, started_at, created_at)
+     VALUES (?, ?, 'running', ?, NOW(3), NOW(3))`,
+    [params.runId, params.projectId, params.dryRun ? 1 : 0]
   );
 }
 
@@ -156,13 +174,25 @@ export async function getRun(runId: string): Promise<DispatcherRunRecord | null>
 }
 
 /**
- * 获取运行的循环明细
+ * 获取运行的循环明细（分页）
  */
-export async function getRunCycles(runId: string): Promise<DispatcherCycleRecord[]> {
-  return query<DispatcherCycleRecord>(
-    'SELECT * FROM dispatcher_cycles WHERE run_id = ? ORDER BY cycle_index',
+export async function getRunCycles(
+  runId: string,
+  limit = 50,
+  offset = 0
+): Promise<{ cycles: DispatcherCycleRecord[]; total: number }> {
+  const countResult = await queryOne<{ cnt: number }>(
+    'SELECT COUNT(*) as cnt FROM dispatcher_cycles WHERE run_id = ?',
     [runId]
   );
+  const total = countResult?.cnt || 0;
+
+  const cycles = await query<DispatcherCycleRecord>(
+    'SELECT * FROM dispatcher_cycles WHERE run_id = ? ORDER BY cycle_index LIMIT ? OFFSET ?',
+    [runId, limit, offset]
+  );
+
+  return { cycles, total };
 }
 
 /**
@@ -178,4 +208,47 @@ export async function getRecentRun(projectId?: string): Promise<DispatcherRunRec
   return queryOne<DispatcherRunRecord>(
     'SELECT * FROM dispatcher_runs ORDER BY started_at DESC LIMIT 1'
   );
+}
+
+/**
+ * 获取运行详情（含汇总、最新循环、事件级别统计）
+ */
+export async function getRunDetail(runId: string): Promise<RunDetail | null> {
+  const run = await getRun(runId);
+  if (!run) return null;
+
+  // Cycle aggregates
+  const aggResult = await queryOne<{ totalCycles: number; totalActions: number; totalErrors: number }>(
+    `SELECT COUNT(*) as totalCycles,
+            COALESCE(SUM(actions_taken), 0) as totalActions,
+            COALESCE(SUM(errors), 0) as totalErrors
+     FROM dispatcher_cycles WHERE run_id = ?`,
+    [runId]
+  );
+
+  // Latest cycle
+  const latestCycle = await queryOne<DispatcherCycleRecord>(
+    'SELECT * FROM dispatcher_cycles WHERE run_id = ? ORDER BY cycle_index DESC LIMIT 1',
+    [runId]
+  );
+
+  // Event counts by level
+  const eventCountsByLevel = await query<EventLevelCount>(
+    `SELECT level, COUNT(*) as count
+     FROM dispatcher_events WHERE run_id = ?
+     GROUP BY level ORDER BY FIELD(level, 'debug', 'info', 'event', 'warn', 'error')`,
+    [runId]
+  );
+
+  return {
+    run,
+    summary: {
+      totalCycles: aggResult?.totalCycles ?? 0,
+      totalActions: aggResult?.totalActions ?? 0,
+      totalErrors: aggResult?.totalErrors ?? 0,
+      durationMs: run.duration_ms,
+    },
+    latestCycle: latestCycle || null,
+    eventCountsByLevel,
+  };
 }

@@ -20,6 +20,8 @@ import {
   recordCycle,
 } from './dispatcher-runs';
 import { loadProjectsConfig, type ProjectConfig } from '../../config';
+import { getEffectiveConfig } from '../project-config-service';
+import type { ProjectConfig as DbProjectConfig } from '../project-config-service';
 import type {
   DispatcherStatus, DispatcherConfig, DispatcherStatusSnapshot,
   CycleResult, CycleAction, QueueSnapshot,
@@ -115,7 +117,7 @@ export async function startDispatcher(config: DispatcherConfig): Promise<boolean
 
   // Record run start in database
   try {
-    await recordRunStart({ runId: currentRunId, projectId: config.projectId });
+    await recordRunStart({ runId: currentRunId, projectId: config.projectId, dryRun: config.dryRun });
   } catch (err) {
     // Non-fatal: log but continue
     emitDispatcherEvent({
@@ -292,89 +294,106 @@ async function executeCycle(config: DispatcherConfig, runId: string, updateGloba
   const allActions: CycleAction[] = [];
   const errors: string[] = [];
 
-  // Load project config
+  // Load project config (YAML-based for repo info)
   let projectConfig: ProjectConfig | undefined;
   try {
     const projects = loadProjectsConfig();
     projectConfig = projects.find(p => p.project_id === config.projectId);
   } catch { /* ignore */ }
 
-  const repo = projectConfig?.github_repo || '';
+  // Load DB-based effective config for services toggle
+  let dbConfig: DbProjectConfig | undefined;
+  try {
+    dbConfig = await getEffectiveConfig(config.projectId);
+  } catch { /* ignore */ }
+
+  const repo = dbConfig?.project?.github_repo || projectConfig?.github_repo || '';
   const projectName = projectConfig?.project_name || config.projectId;
+  const services = dbConfig?.services;
 
-  // 1. Sync GitHub issues
-  try {
-    const { actions } = await syncGitHubIssuesToMySQL({
-      projectId: config.projectId,
-      projectName,
-      repo,
-      runId,
-      dryRun: config.dryRun,
-    });
-    allActions.push(...actions);
-  } catch (err) {
-    const msg = `GitHub sync error: ${err instanceof Error ? err.message : String(err)}`;
-    errors.push(msg);
+  // 1. Sync GitHub issues (if enabled)
+  if (!services || services.github_sync) {
+    try {
+      const { actions } = await syncGitHubIssuesToMySQL({
+        projectId: config.projectId,
+        projectName,
+        repo,
+        runId,
+        dryRun: config.dryRun,
+      });
+      allActions.push(...actions);
+    } catch (err) {
+      const msg = `GitHub sync error: ${err instanceof Error ? err.message : String(err)}`;
+      errors.push(msg);
+    }
   }
 
-  // 2. Sync labels
-  try {
-    const { actions } = await syncLabelsToGitHub({
-      projectId: config.projectId,
-      repo,
-      runId,
-      dryRun: config.dryRun,
-    });
-    allActions.push(...actions);
-  } catch (err) {
-    const msg = `Label sync error: ${err instanceof Error ? err.message : String(err)}`;
-    errors.push(msg);
+  // 2. Sync labels (if enabled)
+  if (!services || services.label_sync) {
+    try {
+      const { actions } = await syncLabelsToGitHub({
+        projectId: config.projectId,
+        repo,
+        runId,
+        dryRun: config.dryRun,
+      });
+      allActions.push(...actions);
+    } catch (err) {
+      const msg = `Label sync error: ${err instanceof Error ? err.message : String(err)}`;
+      errors.push(msg);
+    }
   }
 
-  // 3. Recover expired claims
-  try {
-    const { actions } = await recoverExpiredClaims({
-      projectId: config.projectId,
-      repo,
-      runId,
-      dryRun: config.dryRun,
-    });
-    allActions.push(...actions);
-  } catch (err) {
-    const msg = `Claim recovery error: ${err instanceof Error ? err.message : String(err)}`;
-    errors.push(msg);
+  // 3. Recover expired claims (if enabled)
+  if (!services || services.claim_recovery) {
+    try {
+      const { actions } = await recoverExpiredClaims({
+        projectId: config.projectId,
+        repo,
+        runId,
+        dryRun: config.dryRun,
+      });
+      allActions.push(...actions);
+    } catch (err) {
+      const msg = `Claim recovery error: ${err instanceof Error ? err.message : String(err)}`;
+      errors.push(msg);
+    }
   }
 
-  // 4. Process changes_requested
-  try {
-    const { actions } = await processChangesRequested({
-      projectId: config.projectId,
-      repo,
-      runId,
-      dryRun: config.dryRun,
-    });
-    allActions.push(...actions);
-  } catch (err) {
-    const msg = `Changes recovery error: ${err instanceof Error ? err.message : String(err)}`;
-    errors.push(msg);
+  // 4. Process changes_requested (if enabled)
+  if (!services || services.changes_recovery) {
+    try {
+      const { actions } = await processChangesRequested({
+        projectId: config.projectId,
+        repo,
+        runId,
+        dryRun: config.dryRun,
+      });
+      allActions.push(...actions);
+    } catch (err) {
+      const msg = `Changes recovery error: ${err instanceof Error ? err.message : String(err)}`;
+      errors.push(msg);
+    }
   }
 
-  // 5. Sync merged PRs
-  try {
-    const { actions } = await syncMergedPRs({
-      projectId: config.projectId,
-      repo,
-      runId,
-      dryRun: config.dryRun,
-    });
-    allActions.push(...actions);
-  } catch (err) {
-    const msg = `Merge sync error: ${err instanceof Error ? err.message : String(err)}`;
-    errors.push(msg);
+  // 5. Sync merged PRs (if enabled)
+  if (!services || services.merge_sync) {
+    try {
+      const { actions } = await syncMergedPRs({
+        projectId: config.projectId,
+        repo,
+        runId,
+        dryRun: config.dryRun,
+      });
+      allActions.push(...actions);
+    } catch (err) {
+      const msg = `Merge sync error: ${err instanceof Error ? err.message : String(err)}`;
+      errors.push(msg);
+    }
   }
 
-  // 6. Ensure worker pool (only if not dry-run)
-  if (!config.dryRun) {
+  // 6. Ensure worker pool (if enabled and not dry-run)
+  if ((!services || services.worker_supervisor) && !config.dryRun) {
     try {
       const { actions } = await ensureWorkerPoolAlive({
         projectId: config.projectId,

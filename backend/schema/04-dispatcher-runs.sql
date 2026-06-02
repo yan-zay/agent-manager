@@ -17,12 +17,16 @@ CREATE TABLE IF NOT EXISTS dispatcher_runs (
   error_count INT DEFAULT 0 COMMENT '错误总数',
   stopped_by VARCHAR(64) NULL COMMENT '停止者：user/system/crash',
   stop_reason TEXT NULL COMMENT '停止原因',
+  dry_run TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1=dry-run, 0=real run',
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 
   KEY idx_project_time (project_id, started_at),
   KEY idx_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='AI-Factory D-dispatcher 运行历史';
+
+-- V4: for existing databases, run this to add dry_run column:
+-- ALTER TABLE dispatcher_runs ADD COLUMN dry_run TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1=dry-run, 0=real run' AFTER stop_reason;
 
 -- 周期明细表
 CREATE TABLE IF NOT EXISTS dispatcher_cycles (

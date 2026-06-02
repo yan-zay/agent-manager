@@ -39,9 +39,12 @@ export {
 export {
   getRuns,
   getRun,
+  getRunDetail,
   getRunCycles,
   getRecentRun,
 } from './dispatcher-runs';
+
+export type { RunDetail, EventLevelCount } from './dispatcher-runs';
 
 export type {
   DispatcherStatus,

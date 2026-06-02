@@ -90,7 +90,13 @@ export function useApi() {
       return request(`/dispatcher/runs?${qs.toString()}`);
     },
     getDispatcherRun: (runId: string) => request(`/dispatcher/runs/${runId}`),
-    getDispatcherRunCycles: (runId: string) => request(`/dispatcher/runs/${runId}/cycles`),
+    getDispatcherRunCycles: (runId: string, params?: { limit?: number; offset?: number }) => {
+      const qs = new URLSearchParams();
+      if (params?.limit) qs.set('limit', String(params.limit));
+      if (params?.offset != null) qs.set('offset', String(params.offset));
+      const query = qs.toString();
+      return request(`/dispatcher/runs/${runId}/cycles${query ? `?${query}` : ''}`);
+    },
     getDispatcherRunEvents: (runId: string, params?: { level?: string; category?: string; limit?: number; offset?: number }) => {
       const qs = new URLSearchParams();
       if (params?.level) qs.set('level', params.level);
@@ -104,6 +110,7 @@ export function useApi() {
     resetGitHubStats: () => request('/dispatcher/github-stats/reset', { method: 'POST' }),
 
     // Project Config
+    listProjectConfigs: () => request('/projects/configs'),
     getProjectConfig: (projectId: string) => request(`/projects/${projectId}/config`),
     getEffectiveProjectConfig: (projectId: string) => request(`/projects/${projectId}/config/effective`),
     updateProjectConfig: (projectId: string, config: unknown) =>
@@ -112,6 +119,7 @@ export function useApi() {
       request(`/projects/${projectId}/config/validate`, { method: 'POST', body: JSON.stringify(config) }),
     resetProjectConfig: (projectId: string) =>
       request(`/projects/${projectId}/config/reset`, { method: 'POST' }),
+    exportProjectConfigUrl: (projectId: string) => `/api/v1/projects/${projectId}/config/export`,
 
     // Alerts
     getAlerts: (params?: { project_id?: string; status?: string; severity?: string; category?: string; source?: string; fingerprint?: string; limit?: number; offset?: number }) => {
