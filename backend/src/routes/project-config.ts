@@ -97,3 +97,14 @@ projectConfigRouter.post('/:projectId/config/reset', async (req, res, next) => {
     next(err);
   }
 });
+
+// DELETE /api/v1/projects/:projectId/config
+projectConfigRouter.delete('/:projectId/config', async (req, res, next) => {
+  try {
+    const { projectId } = req.params;
+    await resetProjectConfig(projectId);
+    res.json(success(null));
+  } catch (err) {
+    next(err);
+  }
+});

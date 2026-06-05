@@ -242,7 +242,7 @@ const filteredStoppedCount = computed(() =>
 );
 
 const allStoppedSelected = computed(() => {
-  const stopped = store.workers.filter(w => w.status === 'stopped');
+  const stopped = filteredWorkers.value.filter(w => w.status === 'stopped');
   return stopped.length > 0 && stopped.every(w => selectedIds.has(w.workerId));
 });
 

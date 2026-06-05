@@ -125,6 +125,8 @@ export function useApi() {
       request(`/projects/${projectId}/config/validate`, { method: 'POST', body: JSON.stringify(config) }),
     resetProjectConfig: (projectId: string) =>
       request(`/projects/${projectId}/config/reset`, { method: 'POST' }),
+    deleteProjectConfig: (projectId: string) =>
+      request(`/projects/${projectId}/config`, { method: 'DELETE' }),
     exportProjectConfigUrl: (projectId: string) => `/api/v1/projects/${projectId}/config/export`,
 
     // Alerts
