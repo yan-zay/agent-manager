@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { query, queryOne, execute } from '../db';
+import { detectStuckIssues } from './stuck-issue-service';
+import { checkWorkerHealth } from './worker-health-service';
 
 export interface Alert {
   id: number;
@@ -44,7 +46,40 @@ export async function createAlert(params: CreateAlertParams): Promise<number> {
   const fingerprint = generateFingerprint(params.project_id, params.category, params.title);
   const source = params.source ?? 'dispatcher';
 
-  // Check for existing open alert with same fingerprint within 24 hours
+  // Atomic INSERT ... SELECT ... WHERE NOT EXISTS to avoid TOCTOU race
+  const payloadJson = params.payload ? JSON.stringify(params.payload) : null;
+  const result = await execute(
+    `INSERT INTO workflow_alerts
+       (project_id, issue_id, worker_id, severity, category, source, fingerprint,
+        title, message, payload_json, first_seen_at, last_seen_at)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3)
+     FROM dual
+     WHERE NOT EXISTS (
+       SELECT 1 FROM workflow_alerts
+       WHERE fingerprint = ? AND status = 'open'
+         AND first_seen_at > DATE_SUB(NOW(), INTERVAL 24 HOUR)
+       LIMIT 1
+     )`,
+    [
+      params.project_id,
+      params.issue_id ?? null,
+      params.worker_id ?? null,
+      params.severity,
+      params.category,
+      source,
+      fingerprint,
+      params.title,
+      params.message,
+      payloadJson,
+      fingerprint,
+    ]
+  );
+
+  if (result.insertId > 0) {
+    return result.insertId;
+  }
+
+  // Race loser or existing alert — update last_seen_at on the existing row
   const existing = await queryOne<{ id: number }>(
     `SELECT id FROM workflow_alerts
      WHERE fingerprint = ? AND status = 'open'
@@ -54,7 +89,6 @@ export async function createAlert(params: CreateAlertParams): Promise<number> {
   );
 
   if (existing) {
-    // Update last_seen_at on the existing alert
     await execute(
       `UPDATE workflow_alerts SET last_seen_at = NOW(3) WHERE id = ?`,
       [existing.id]
@@ -62,8 +96,9 @@ export async function createAlert(params: CreateAlertParams): Promise<number> {
     return existing.id;
   }
 
-  // Insert new alert
-  const result = await execute(
+  // Edge case: fingerprint existed at INSERT time but was resolved between then and now.
+  // Retry with a fresh INSERT (the NOT EXISTS guard will now pass).
+  const retry = await execute(
     `INSERT INTO workflow_alerts
        (project_id, issue_id, worker_id, severity, category, source, fingerprint,
         title, message, payload_json, first_seen_at, last_seen_at)
@@ -78,10 +113,10 @@ export async function createAlert(params: CreateAlertParams): Promise<number> {
       fingerprint,
       params.title,
       params.message,
-      params.payload ? JSON.stringify(params.payload) : null,
+      payloadJson,
     ]
   );
-  return result.insertId;
+  return retry.insertId;
 }
 
 export interface ListAlertsParams {
@@ -173,8 +208,6 @@ export async function ignoreAlert(id: number): Promise<boolean> {
 }
 
 export async function recheckAlerts(projectId: string): Promise<number> {
-  const { detectStuckIssues } = await import('./stuck-issue-service');
-  const { checkWorkerHealth } = await import('./worker-health-service');
 
   let created = 0;
 

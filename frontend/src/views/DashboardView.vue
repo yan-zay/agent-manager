@@ -269,7 +269,7 @@ async function loadDispatcherInfo() {
     if (alertsRes.success && alertsRes.data) {
       alertSummary.value = alertsRes.data as AlertSummary;
     }
-  } catch { /* ignore */ }
+  } catch (err) { console.warn('Failed to load dispatcher info:', err); }
 }
 
 onMounted(async () => {

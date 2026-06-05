@@ -4,7 +4,7 @@
       <h1>Alerts</h1>
       <n-space align="center">
         <n-select
-          v-model:value="projectsStore.currentProjectId"
+          v-model:value="selectedProject"
           :options="projectsStore.projectOptions"
           style="width: 200px"
           size="small"
@@ -93,6 +93,10 @@
       />
     </n-space>
 
+    <n-alert v-if="pageError" type="error" closable style="margin-bottom: 12px" @close="pageError = null">
+      {{ pageError }}
+    </n-alert>
+
     <n-spin :show="isLoading">
       <n-data-table
         :columns="columns"
@@ -150,6 +154,7 @@ const message = useMessage();
 const alerts = ref<Alert[]>([]);
 const isLoading = ref(false);
 const isRechecking = ref(false);
+const pageError = ref<string | null>(null);
 const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
@@ -334,6 +339,7 @@ const pagination = computed<PaginationProps>(() => ({
 
 async function loadAlerts() {
   isLoading.value = true;
+  pageError.value = null;
   try {
     const params: Record<string, string | number> = {
       limit: pageSize.value,
@@ -357,8 +363,8 @@ async function loadAlerts() {
     if (summaryRes.success && summaryRes.data) {
       summary.value = summaryRes.data as AlertSummary;
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    pageError.value = err instanceof Error ? err.message : 'Failed to load alerts';
   } finally {
     isLoading.value = false;
   }

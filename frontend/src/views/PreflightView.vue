@@ -4,7 +4,7 @@
       <h1>Preflight Check</h1>
       <n-space align="center">
         <n-select
-          v-model:value="projectsStore.currentProjectId"
+          v-model:value="selectedProject"
           :options="projectsStore.projectOptions"
           style="width: 200px"
           size="small"
@@ -89,7 +89,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, h } from 'vue';
+import { ref, computed, watch, onMounted, h } from 'vue';
 import { NTag, NText, useMessage } from 'naive-ui';
 import type { DataTableColumns } from 'naive-ui';
 import { useProjectsStore } from '../stores/projects';
@@ -109,9 +109,14 @@ const projectsStore = useProjectsStore();
 const api = useApi();
 const message = useMessage();
 
+const selectedProject = ref(projectsStore.currentProjectId);
 const results = ref<PreflightCheck[]>([]);
 const isRunning = ref(false);
 const checkedAt = ref<string | null>(null);
+
+watch(() => projectsStore.currentProjectId, (v) => {
+  selectedProject.value = v;
+});
 
 const summary = computed(() => {
   const pass = results.value.filter(r => r.status === 'pass').length;

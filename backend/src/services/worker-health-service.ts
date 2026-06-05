@@ -114,11 +114,11 @@ export async function getWorkerHealthSummary(projectId: string): Promise<{
 }> {
   const workers = await getAllWorkers();
   const projectWorkers = workers.filter(w => w.managed && (!w.projectId || w.projectId === projectId));
-  const issues = await checkWorkerHealth(projectId);
+  const issues = await checkWorkerHealth(projectId, workers);
 
   return {
     total_workers: projectWorkers.length,
-    healthy: projectWorkers.length - issues.length,
+    healthy: Math.max(0, projectWorkers.length - issues.length),
     issues,
   };
 }

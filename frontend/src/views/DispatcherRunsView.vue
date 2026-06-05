@@ -19,6 +19,10 @@
       </n-space>
     </div>
 
+    <n-alert v-if="pageError" type="error" style="margin-top: 16px;">
+      {{ pageError }}
+    </n-alert>
+
     <n-data-table
       :columns="columns"
       :data="runs"
@@ -46,7 +50,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, h } from 'vue';
+import { ref, onMounted, watch, h } from 'vue';
 import { useRouter } from 'vue-router';
 import { NButton, NTag, NText } from 'naive-ui';
 import type { DataTableColumns } from 'naive-ui';
