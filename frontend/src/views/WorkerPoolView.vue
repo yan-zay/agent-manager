@@ -233,7 +233,7 @@ const filteredWorkers = computed(() => {
 });
 
 const filteredStoppedCount = computed(() =>
-  store.workers.filter(w => w.status === 'stopped').length
+  filteredWorkers.value.filter(w => w.status === 'stopped').length
 );
 
 const allStoppedSelected = computed(() => {

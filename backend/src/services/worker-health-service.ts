@@ -13,7 +13,10 @@ export interface WorkerHealthIssue {
 const HEARTBEAT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const STUCK_ISSUE_MS = 30 * 60 * 1000; // 30 minutes
 
-export async function checkWorkerHealth(projectId: string): Promise<WorkerHealthIssue[]> {
+export async function checkWorkerHealth(
+  projectId: string,
+  workersParam?: Awaited<ReturnType<typeof getAllWorkers>>,
+): Promise<WorkerHealthIssue[]> {
   const issues: WorkerHealthIssue[] = [];
 
   // Read restart policy from project config
@@ -29,7 +32,7 @@ export async function checkWorkerHealth(projectId: string): Promise<WorkerHealth
 
   let workers;
   try {
-    workers = await getAllWorkers();
+    workers = workersParam ?? await getAllWorkers();
   } catch {
     return issues;
   }

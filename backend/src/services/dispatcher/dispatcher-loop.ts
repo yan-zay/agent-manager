@@ -51,7 +51,7 @@ export function subscribeDispatcher(cb: (event: unknown) => void): () => void {
 
 function broadcast(eventType: string, data: unknown) {
   for (const cb of subscribers) {
-    try { cb({ type: eventType, data }); } catch { /* ignore */ }
+    try { cb({ type: eventType, data }); } catch (err) { console.error('Dispatcher subscriber error:', err); }
   }
 }
 
@@ -77,7 +77,7 @@ export function getDispatcherStatus(): DispatcherStatusSnapshot {
 }
 
 export async function startDispatcher(config: DispatcherConfig): Promise<boolean> {
-  if (currentStatus === 'running' || currentStatus === 'paused') {
+  if (currentStatus === 'running' || currentStatus === 'paused' || currentStatus === 'starting') {
     emitDispatcherEvent({
       projectId: config.projectId,
       level: 'warn',
@@ -86,6 +86,9 @@ export async function startDispatcher(config: DispatcherConfig): Promise<boolean
     });
     return false;
   }
+
+  // Set transitional status to prevent re-entry during async lock acquisition
+  currentStatus = 'starting';
 
   // Acquire MySQL lock
   const locked = await acquireLock(config.projectId);
@@ -400,7 +403,7 @@ async function executeCycle(config: DispatcherConfig, runId: string, updateGloba
         maxDevWorkers: config.maxDevWorkers,
         maxReviewWorkers: config.maxReviewWorkers,
         runId,
-        dryRun: config.dryRun,
+        dryRun: false,
       });
       allActions.push(...actions);
     } catch (err) {
@@ -545,9 +548,9 @@ async function executeCycle(config: DispatcherConfig, runId: string, updateGloba
   }
 
   // Update run stats
-  if (updateGlobals && currentRunId) {
+  if (updateGlobals) {
     try {
-      await updateRunStats(currentRunId, allActions.length, errors.length);
+      await updateRunStats(runId, allActions.length, errors.length);
     } catch { /* ignore */ }
   }
 

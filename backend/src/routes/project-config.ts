@@ -54,7 +54,7 @@ projectConfigRouter.get('/:projectId/config/export', async (req, res, next) => {
     const { projectId } = req.params;
     const json = await exportProjectConfig(projectId);
     res.setHeader('Content-Type', 'application/json');
-    res.setHeader('Content-Disposition', `attachment; filename="${projectId}-config.json"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(projectId)}-config.json"`);
     res.send(json);
   } catch (err) {
     next(err);
