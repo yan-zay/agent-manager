@@ -26,6 +26,12 @@ import { resetStats } from '../services/dispatcher/github-api-monitor';
 import { getEffectiveConfig } from '../services/project-config-service';
 import type { DispatcherConfig, DispatcherEventLevel, DispatcherEventCategory } from '../services/dispatcher/dispatcher-types';
 
+const VALID_EVENT_LEVELS: ReadonlySet<string> = new Set(['debug', 'info', 'event', 'warn', 'error']);
+const VALID_EVENT_CATEGORIES: ReadonlySet<string> = new Set([
+  'lifecycle', 'github-sync', 'label-sync', 'claim-recovery', 'changes-recovery',
+  'merge-sync', 'worker-supervisor', 'queue', 'lock', 'error', 'stuck-issue', 'worker-health',
+]);
+
 export const dispatcherRouter = Router();
 
 // GET /api/v1/dispatcher/status
@@ -155,6 +161,13 @@ dispatcherRouter.get('/events', async (req, res, next) => {
   try {
     const { project_id, level, category, limit } = req.query;
 
+    if (level && !VALID_EVENT_LEVELS.has(level as string)) {
+      throw new HttpError(400, `Invalid level. Allowed: ${[...VALID_EVENT_LEVELS].join(', ')}`);
+    }
+    if (category && !VALID_EVENT_CATEGORIES.has(category as string)) {
+      throw new HttpError(400, `Invalid category. Allowed: ${[...VALID_EVENT_CATEGORIES].join(', ')}`);
+    }
+
     const opts = {
       projectId: project_id as string | undefined,
       level: level as DispatcherEventLevel | undefined,
@@ -242,14 +255,22 @@ dispatcherRouter.get('/runs/:runId/cycles', async (req, res, next) => {
 });
 
 // GET /api/v1/dispatcher/github-stats
-dispatcherRouter.get('/github-stats', (_req, res) => {
-  res.json(success(getGitHubApiStats()));
+dispatcherRouter.get('/github-stats', (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(success(getGitHubApiStats()));
+  } catch (err) {
+    next(err);
+  }
 });
 
 // POST /api/v1/dispatcher/github-stats/reset
-dispatcherRouter.post('/github-stats/reset', (_req, res) => {
-  resetStats();
-  res.json(success(getGitHubApiStats()));
+dispatcherRouter.post('/github-stats/reset', (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    resetStats();
+    res.json(success(getGitHubApiStats()));
+  } catch (err) {
+    next(err);
+  }
 });
 
 // GET /api/v1/dispatcher/runs/:runId/events

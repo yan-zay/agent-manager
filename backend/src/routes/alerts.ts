@@ -17,13 +17,28 @@ alertsRouter.get('/', async (req: Request, res: Response) => {
     const limit = parsePositiveInt(req.query.limit, { name: 'limit', defaultValue: 50, max: 200 });
     const offset = parseNonNegativeInt(req.query.offset, { name: 'offset', defaultValue: 0 });
 
+    const MAX_PARAM_LENGTH = 200;
+    const project_id = req.query.project_id as string;
+    const status = req.query.status as string;
+    const severity = req.query.severity as string;
+    const category = req.query.category as string;
+    const source = req.query.source as string;
+    const fingerprint = req.query.fingerprint as string;
+
+    for (const [name, val] of Object.entries({ project_id, status, severity, category, source, fingerprint })) {
+      if (val && val.length > MAX_PARAM_LENGTH) {
+        res.status(400).json(error(`${name} exceeds maximum length`));
+        return;
+      }
+    }
+
     const result = await listAlerts({
-      project_id: req.query.project_id as string,
-      status: req.query.status as string,
-      severity: req.query.severity as string,
-      category: req.query.category as string,
-      source: req.query.source as string,
-      fingerprint: req.query.fingerprint as string,
+      project_id,
+      status,
+      severity,
+      category,
+      source,
+      fingerprint,
       limit,
       offset,
     });

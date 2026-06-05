@@ -67,6 +67,10 @@ projectConfigRouter.put('/:projectId/config', async (req, res, next) => {
     const { projectId } = req.params;
     const config = req.body as unknown;
 
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      throw new HttpError(400, 'Request body must be a JSON object');
+    }
+
     const validation = validateProjectConfig(config);
     if (!validation.valid) {
       throw new HttpError(400, `Validation failed: ${validation.errors.join('; ')}`);
@@ -81,10 +85,14 @@ projectConfigRouter.put('/:projectId/config', async (req, res, next) => {
 });
 
 // POST /api/v1/projects/:projectId/config/validate
-projectConfigRouter.post('/:projectId/config/validate', (req, res) => {
-  const config = req.body as unknown;
-  const validation = validateProjectConfig(config);
-  res.json(success(validation));
+projectConfigRouter.post('/:projectId/config/validate', (req, res, next) => {
+  try {
+    const config = req.body as unknown;
+    const validation = validateProjectConfig(config);
+    res.json(success(validation));
+  } catch (err) {
+    next(err);
+  }
 });
 
 // POST /api/v1/projects/:projectId/config/reset
