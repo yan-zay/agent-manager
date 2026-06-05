@@ -1,6 +1,6 @@
 // Dispatcher types for V2 D-dispatcher service
 
-export type DispatcherStatus = 'stopped' | 'running' | 'paused' | 'error';
+export type DispatcherStatus = 'stopped' | 'starting' | 'running' | 'paused' | 'error';
 export type DispatcherEventLevel = 'debug' | 'info' | 'event' | 'warn' | 'error';
 export type DispatcherEventCategory =
   | 'lifecycle'

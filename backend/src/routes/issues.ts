@@ -15,11 +15,34 @@ issuesRouter.get('/', async (req: Request, res: Response) => {
     const page = parsePositiveInt(req.query.page, { name: 'page', defaultValue: 1 });
     const limit = parsePositiveInt(req.query.limit, { name: 'limit', defaultValue: 20, max: 100 });
 
+    const MAX_PARAM_LENGTH = 200;
+    const project_id = req.query.project_id as string;
+    const state = req.query.state as string;
+    const priority = req.query.priority as string;
+    const search = req.query.search as string;
+
+    if (project_id && project_id.length > MAX_PARAM_LENGTH) {
+      res.status(400).json(error('project_id exceeds maximum length'));
+      return;
+    }
+    if (state && state.length > MAX_PARAM_LENGTH) {
+      res.status(400).json(error('state exceeds maximum length'));
+      return;
+    }
+    if (priority && priority.length > MAX_PARAM_LENGTH) {
+      res.status(400).json(error('priority exceeds maximum length'));
+      return;
+    }
+    if (search && search.length > MAX_PARAM_LENGTH) {
+      res.status(400).json(error('search exceeds maximum length'));
+      return;
+    }
+
     const result = await getIssues({
-      project_id: req.query.project_id as string,
-      state: req.query.state as string,
-      priority: req.query.priority as string,
-      search: req.query.search as string,
+      project_id,
+      state,
+      priority,
+      search,
       page,
       limit,
     });

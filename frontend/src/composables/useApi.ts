@@ -8,16 +8,20 @@ interface ApiResponse<T = unknown> {
 const BASE = '/api/v1';
 
 async function request<T>(url: string, options?: RequestInit): Promise<ApiResponse<T>> {
-  const res = await fetch(`${BASE}${url}`, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  });
-  const payload = await res.json().catch(() => null);
-  if (payload) return payload;
-  return {
-    success: false,
-    error: res.ok ? 'Empty response' : `HTTP ${res.status}`,
-  };
+  try {
+    const res = await fetch(`${BASE}${url}`, {
+      headers: { 'Content-Type': 'application/json' },
+      ...options,
+    });
+    const payload = await res.json().catch(() => null);
+    if (payload) return payload;
+    return {
+      success: false,
+      error: res.ok ? 'Empty response' : `HTTP ${res.status}`,
+    };
+  } catch {
+    return { success: false, error: 'Network error' };
+  }
 }
 
 export function useApi() {
@@ -170,6 +174,6 @@ export function useApi() {
     recoverWorker: (workerId: string, action: string) =>
       request(`/workers/${workerId}/recover`, { method: 'POST', body: JSON.stringify({ action }) }),
 
-    health: () => fetch('/api/health').then(r => r.json()),
+    health: () => request('/health'),
   };
 }

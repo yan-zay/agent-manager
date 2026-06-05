@@ -37,18 +37,21 @@ export const useWorkersStore = defineStore('workers', () => {
   async function startWorker(role: string, projectId: string) {
     const res = await api.startWorker(role, projectId);
     if (res.success) await loadWorkers();
+    else error.value = res.error || 'Failed to start worker';
     return res;
   }
 
   async function stopWorker(workerId: string) {
     const res = await api.stopWorker(workerId);
     if (res.success) await loadWorkers();
+    else error.value = res.error || 'Failed to stop worker';
     return res;
   }
 
   async function restartWorker(workerId: string) {
     const res = await api.restartWorker(workerId);
     if (res.success) await loadWorkers();
+    else error.value = res.error || 'Failed to restart worker';
     return res;
   }
 

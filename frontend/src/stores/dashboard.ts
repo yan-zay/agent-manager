@@ -29,6 +29,8 @@ export const useDashboardStore = defineStore('dashboard', () => {
   const api = useApi();
   const socket = useSocket();
   let subscribedProject: string | null = null;
+  let isSubscribed = false;
+  let loadGeneration = 0;
 
   async function loadSummary() {
     if (!state.value.projectId) return;
@@ -81,8 +83,11 @@ export const useDashboardStore = defineStore('dashboard', () => {
   function setProject(projectId: string) {
     if (!projectId || projectId === state.value.projectId) return;
     const previousProject = state.value.projectId;
+    const gen = ++loadGeneration;
     state.value.projectId = projectId;
-    void loadAll();
+    void loadAll().then(() => {
+      if (gen !== loadGeneration) return; // stale — a newer setProject superseded us
+    });
 
     if (subscribedProject) {
       if (previousProject) socket.subscribe('dashboard:unsubscribe', { projectId: previousProject });
@@ -115,6 +120,8 @@ export const useDashboardStore = defineStore('dashboard', () => {
 
   function subscribeRealtime() {
     if (!state.value.projectId) return;
+    if (isSubscribed) return;
+    isSubscribed = true;
     socket.connect();
     socket.onEvent('dashboard:update', handleDashboardUpdate);
     socket.onEvent('dashboard:events', handleDashboardEvents);
@@ -132,6 +139,7 @@ export const useDashboardStore = defineStore('dashboard', () => {
     socket.offEvent('dashboard:error', handleDashboardError);
     socket.disconnect();
     subscribedProject = null;
+    isSubscribed = false;
   }
 
   return {

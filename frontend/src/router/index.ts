@@ -80,6 +80,11 @@ const router = createRouter({
       name: 'preflight',
       component: () => import('../views/PreflightView.vue'),
     },
+    {
+      path: '/:pathMatch(.*)*',
+      name: 'not-found',
+      component: () => import('../views/NotFoundView.vue'),
+    },
   ],
 });
 

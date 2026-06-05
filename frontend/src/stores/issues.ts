@@ -51,11 +51,13 @@ export const useIssuesStore = defineStore('issues', () => {
   const total = ref(0);
   const currentIssue = ref<IssueRow | null>(null);
   const issueLogs = ref<IssueLogRow[]>([]);
+  let loadingCount = 0;
   const isLoading = ref(false);
   const error = ref<string | null>(null);
   const api = useApi();
 
   async function loadIssues(params: Record<string, string | number> = {}) {
+    loadingCount++;
     isLoading.value = true;
     error.value = null;
     try {
@@ -69,11 +71,13 @@ export const useIssuesStore = defineStore('issues', () => {
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err);
     } finally {
-      isLoading.value = false;
+      loadingCount--;
+      isLoading.value = loadingCount > 0;
     }
   }
 
   async function loadIssue(id: number) {
+    loadingCount++;
     isLoading.value = true;
     error.value = null;
     try {
@@ -84,7 +88,8 @@ export const useIssuesStore = defineStore('issues', () => {
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err);
     } finally {
-      isLoading.value = false;
+      loadingCount--;
+      isLoading.value = loadingCount > 0;
     }
   }
 
