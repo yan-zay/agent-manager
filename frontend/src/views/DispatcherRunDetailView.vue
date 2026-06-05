@@ -212,7 +212,7 @@ interface RunRecord {
   error_count: number;
   stopped_by: string | null;
   stop_reason: string | null;
-  dry_run: number;
+  dry_run: number | boolean;
   created_at: string;
 }
 
@@ -455,8 +455,8 @@ async function loadCycles() {
       cycles.value = data.cycles;
       cyclesTotal.value = data.total;
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    console.warn('Failed to load dispatcher run cycles:', err);
   } finally {
     cyclesLoading.value = false;
   }
@@ -477,8 +477,8 @@ async function loadEvents() {
       events.value = data.events;
       eventsTotal.value = data.total;
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    console.warn('Failed to load dispatcher run events:', err);
   } finally {
     eventsLoading.value = false;
   }

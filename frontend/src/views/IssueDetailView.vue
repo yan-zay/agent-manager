@@ -573,13 +573,13 @@ async function refreshCurrentIssue() {
 }
 
 function handleIssueChanged(...args: unknown[]) {
-  const payload = args[0] as { issue?: { id?: number } };
-  if (payload.issue?.id === currentIssueId()) refreshCurrentIssue();
+  const payload = args[0] as { issue?: { id?: number } } | undefined;
+  if (payload?.issue?.id === currentIssueId()) refreshCurrentIssue();
 }
 
 function handleIssueLogNew(...args: unknown[]) {
-  const payload = args[0] as { issueId?: number };
-  if (payload.issueId === currentIssueId()) refreshCurrentIssue();
+  const payload = args[0] as { issueId?: number } | undefined;
+  if (payload?.issueId === currentIssueId()) refreshCurrentIssue();
 }
 
 onMounted(() => {

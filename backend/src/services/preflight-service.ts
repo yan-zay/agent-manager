@@ -24,11 +24,17 @@ const REQUIRED_TABLES = [
 
 const GITHUB_API_TIMEOUT_MS = 10_000;
 
-// Cache for latest results
+// Cache for latest results (60-second TTL)
+const CACHE_TTL_MS = 60_000;
 let cachedResults: PreflightCheck[] | null = null;
 let cachedAt: string | null = null;
+let cachedAtTimestamp = 0;
 
 export function getCachedPreflight(): { results: PreflightCheck[]; checked_at: string | null } {
+  if (cachedResults && Date.now() - cachedAtTimestamp > CACHE_TTL_MS) {
+    cachedResults = null;
+    cachedAt = null;
+  }
   return { results: cachedResults || [], checked_at: cachedAt };
 }
 

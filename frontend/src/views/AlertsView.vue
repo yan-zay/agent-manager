@@ -151,6 +151,7 @@ const projectsStore = useProjectsStore();
 const api = useApi();
 const message = useMessage();
 
+const selectedProject = ref(projectsStore.currentProjectId);
 const alerts = ref<Alert[]>([]);
 const isLoading = ref(false);
 const isRechecking = ref(false);
@@ -158,6 +159,10 @@ const pageError = ref<string | null>(null);
 const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
+
+watch(() => projectsStore.currentProjectId, (v) => {
+  selectedProject.value = v;
+});
 
 const summary = ref<AlertSummary>({
   total_open: 0,

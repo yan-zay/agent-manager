@@ -83,7 +83,7 @@
       </div>
 
       <n-grid v-else cols="1 m:2 l:3" responsive="screen" x-gap="12" y-gap="12">
-        <n-grid-item v-for="w in filteredWorkers" :key="w.workerId">
+        <n-grid-item v-for="w in filteredWorkers" :key="w.workerId" @vue:mounted="expandedLogs[w.workerId] ??= []">
           <n-card size="small" :style="cardStyle(w.status)" class="worker-card">
             <template #header>
               <div class="worker-header">
@@ -388,7 +388,7 @@ function exitSelectionMode() {
 }
 
 function selectStopped() {
-  const stoppedWorkers = store.workers.filter(w => w.status === 'stopped');
+  const stoppedWorkers = filteredWorkers.value.filter(w => w.status === 'stopped');
   const allSelected = stoppedWorkers.length > 0 && stoppedWorkers.every(w => selectedIds.has(w.workerId));
 
   if (allSelected) {
@@ -416,13 +416,14 @@ async function bulkDeleteSelected() {
     } else {
       message.error(res.error || 'Batch delete failed');
     }
+    await store.loadWorkers();
   } catch (err) {
     message.error(err instanceof Error ? err.message : 'Batch delete failed');
+  } finally {
+    selectedIds.clear();
+    selectionMode.value = false;
+    bulkDeleting.value = false;
   }
-  selectedIds.clear();
-  selectionMode.value = false;
-  bulkDeleting.value = false;
-  await store.loadWorkers();
 }
 
 function getWorkerHealthStatus(workerId: string): string | null {
@@ -502,8 +503,8 @@ function handleWorkerChanged() {
   loadHealthData();
 }
 
-onMounted(() => {
-  projectsStore.loadProjects();
+onMounted(async () => {
+  await projectsStore.loadProjects();
   store.loadWorkers();
   loadHealthData();
   socket.connect();
