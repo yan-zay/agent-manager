@@ -150,7 +150,7 @@ function checkProjectConfig(projectId: string): PreflightCheck {
 }
 
 function checkGithubToken(): PreflightCheck {
-  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  const token = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
 
   if (token) {
     return {
@@ -175,7 +175,7 @@ function checkGithubToken(): PreflightCheck {
 }
 
 async function checkGithubApi(): Promise<PreflightCheck> {
-  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  const token = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
   if (!token) {
     return {
       id: 'github_api',
@@ -257,7 +257,7 @@ async function checkGithubApi(): Promise<PreflightCheck> {
 }
 
 async function checkGithubRepo(projectId: string): Promise<PreflightCheck> {
-  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  const token = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
   if (!token) {
     return {
       id: 'github_repo',
@@ -451,6 +451,7 @@ export async function runPreflight(projectId: string): Promise<PreflightCheck[]>
   // Cache results
   cachedResults = results;
   cachedAt = now();
+  cachedAtTimestamp = Date.now();
 
   return results;
 }

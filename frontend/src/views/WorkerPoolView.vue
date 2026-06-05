@@ -4,11 +4,11 @@
       <h1>Worker Pool</h1>
       <n-space align="center">
         <n-select
-          v-model:value="projectsStore.currentProjectId"
+          v-model:value="selectedProject"
           :options="projectsStore.projectOptions"
           style="width: 200px"
           size="small"
-          @update:value="projectsStore.setCurrentProjectId"
+          @update:value="onProjectChange"
         />
         <n-button type="primary" size="small" :loading="startingB" @click="startB">Start B Worker</n-button>
         <n-button type="primary" size="small" :loading="startingC" @click="startC">Start C Worker</n-button>
@@ -187,8 +187,13 @@ const projectsStore = useProjectsStore();
 const message = useMessage();
 const socket = useSocket();
 const api = useApi();
+const selectedProject = ref(projectsStore.currentProjectId);
 const roleFilter = ref('all');
 const showStopped = ref(false);
+
+watch(() => projectsStore.currentProjectId, (v) => {
+  selectedProject.value = v;
+});
 const startingB = ref(false);
 const startingC = ref(false);
 const stoppingId = ref<string | null>(null);
@@ -496,6 +501,10 @@ async function refreshAll() {
       loadWorkerLogs(workerId);
     }
   }
+}
+
+function onProjectChange(value: string) {
+  projectsStore.setCurrentProjectId(value);
 }
 
 function handleWorkerChanged() {

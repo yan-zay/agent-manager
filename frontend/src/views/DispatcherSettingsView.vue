@@ -199,10 +199,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, h, onMounted, reactive, ref, watch } from 'vue';
+import { NButton, NSpace } from 'naive-ui';
+import type { DataTableColumns } from 'naive-ui';
 import { useApi } from '../composables/useApi';
 import { useProjectsStore } from '../stores/projects';
-import type { DataTableColumns } from 'naive-ui';
 
 interface ProjectSectionConfig {
   github_owner: string;
@@ -364,8 +365,20 @@ const savedColumns: DataTableColumns<SavedConfigRow> = [
   {
     title: 'Actions',
     key: 'actions',
-    width: 120,
-    render: (row) => row.project_id,
+    width: 180,
+    render: (row) =>
+      h(NSpace, { size: 'small' }, () => [
+        h(NButton, {
+          size: 'tiny',
+          type: 'primary',
+          onClick: () => handleLoadSavedConfig(row.project_id),
+        }, () => 'Load'),
+        h(NButton, {
+          size: 'tiny',
+          type: 'error',
+          onClick: () => handleDeleteSavedConfig(row.project_id),
+        }, () => 'Delete'),
+      ]),
   },
 ];
 

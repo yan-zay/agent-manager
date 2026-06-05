@@ -1,6 +1,6 @@
 // Dispatcher API routes
 
-import { Router } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { success, error } from '../utils/result';
 import { HttpError, parsePositiveInt, parseNonNegativeInt } from '../utils/http';
 import { getDefaultProjectId } from '../config';
@@ -29,8 +29,12 @@ import type { DispatcherConfig, DispatcherEventLevel, DispatcherEventCategory } 
 export const dispatcherRouter = Router();
 
 // GET /api/v1/dispatcher/status
-dispatcherRouter.get('/status', (_req, res) => {
-  res.json(success(getDispatcherStatus()));
+dispatcherRouter.get('/status', (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(success(getDispatcherStatus()));
+  } catch (err) {
+    next(err);
+  }
 });
 
 // POST /api/v1/dispatcher/start

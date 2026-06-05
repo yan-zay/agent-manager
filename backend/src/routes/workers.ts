@@ -272,10 +272,20 @@ workersRouter.delete('/:workerId', async (req: Request, res: Response) => {
 workersRouter.get('/:workerId/logs', async (req: Request, res: Response) => {
   try {
     const workerId = req.params.workerId as string;
-    const lines = Math.min(Math.max(parseInt(req.query.lines as string) || 20, 1), 200);
+    const lines = Math.min(Math.max(parseInt(req.query.lines as string, 10) || 20, 1), 200);
+
+    // Validate workerId exists: check managed workers and log files
+    const managed = await getManagedWorkers();
+    const logsDir = PATHS.logsDir;
+    const hasLogs = fs.existsSync(logsDir)
+      && (await fs.promises.readdir(logsDir)).some(f => f.startsWith(`${workerId}-`) && f.endsWith('.log'));
+
+    if (!managed[workerId] && !hasLogs) {
+      res.status(404).json(error(`Worker '${workerId}' not found`));
+      return;
+    }
 
     // Find log files matching this worker
-    const logsDir = PATHS.logsDir;
     if (!fs.existsSync(logsDir)) {
       res.json(success({ workerId, lines: [] }));
       return;
