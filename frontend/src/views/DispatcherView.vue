@@ -311,7 +311,8 @@ function formatTime(iso: string): string {
   try {
     const d = new Date(iso);
     return d.toLocaleTimeString('zh-CN', { hour12: false });
-  } catch {
+  } catch (err) {
+    if (import.meta.env.DEV) console.warn('[DispatcherView] formatTime parse failed:', iso, err);
     return iso;
   }
 }
@@ -396,6 +397,8 @@ async function handlePause() {
     if (res.success) {
       message.success('Dispatcher paused');
       dispatcherStatus.value = res.data as DispatcherStatusSnapshot;
+    } else {
+      message.error(res.error || 'Failed to pause');
     }
   } catch (err) {
     message.error(String(err));
@@ -411,6 +414,8 @@ async function handleResume() {
     if (res.success) {
       message.success('Dispatcher resumed');
       dispatcherStatus.value = res.data as DispatcherStatusSnapshot;
+    } else {
+      message.error(res.error || 'Failed to resume');
     }
   } catch (err) {
     message.error(String(err));
@@ -445,7 +450,7 @@ async function loadRecentEvents() {
     if (res.success && Array.isArray(res.data)) {
       events.value = (res.data as DispatcherEvent[]).reverse();
     }
-  } catch { /* ignore */ }
+  } catch (err) { console.warn('[DispatcherView] loadRecentEvents failed:', err); }
 }
 
 async function loadConfig() {
@@ -455,7 +460,7 @@ async function loadConfig() {
     if (res.success && res.data) {
       projectConfig.value = res.data as { workers: { b_count: number; c_count: number } };
     }
-  } catch { /* ignore */ }
+  } catch (err) { console.warn('[DispatcherView] loadConfig failed:', err); }
 }
 
 async function loadQueueSnapshot() {
@@ -468,7 +473,7 @@ async function loadQueueSnapshot() {
       queueStates.value = snap.states;
       queueExpiredClaims.value = snap.expiredClaims;
     }
-  } catch { /* ignore */ }
+  } catch (err) { console.warn('[DispatcherView] loadQueueSnapshot failed:', err); }
 }
 
 // Socket.IO setup — store handler references for proper cleanup

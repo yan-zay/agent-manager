@@ -55,7 +55,7 @@ issuesRouter.get('/', async (req: Request, res: Response) => {
 
 issuesRouter.get('/:id', async (req: Request, res: Response) => {
   try {
-    const id = parseInt(req.params.id as string);
+    const id = parseInt(req.params.id as string, 10);
     if (isNaN(id)) {
       res.status(400).json(error('Invalid issue ID'));
       return;
@@ -75,7 +75,7 @@ issuesRouter.get('/:id', async (req: Request, res: Response) => {
 
 issuesRouter.get('/:id/logs', async (req: Request, res: Response) => {
   try {
-    const id = parseInt(req.params.id as string);
+    const id = parseInt(req.params.id as string, 10);
     if (isNaN(id)) {
       res.status(400).json(error('Invalid issue ID'));
       return;
@@ -90,7 +90,7 @@ issuesRouter.get('/:id/logs', async (req: Request, res: Response) => {
 
 issuesRouter.get('/:id/transitions', async (req: Request, res: Response) => {
   try {
-    const id = parseInt(req.params.id as string);
+    const id = parseInt(req.params.id as string, 10);
     if (isNaN(id)) {
       res.status(400).json(error('Invalid issue ID'));
       return;
@@ -113,7 +113,7 @@ issuesRouter.get('/:id/transitions', async (req: Request, res: Response) => {
 
 issuesRouter.post('/:id/transition', async (req: Request, res: Response) => {
   try {
-    const id = parseInt(req.params.id as string);
+    const id = parseInt(req.params.id as string, 10);
     if (isNaN(id)) {
       res.status(400).json(error('Invalid issue ID'));
       return;

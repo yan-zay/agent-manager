@@ -30,6 +30,10 @@ workersRouter.post('/:role/start', async (req: Request, res: Response) => {
     }
 
     const projectId = (req.body.project_id as string) || getDefaultProjectId();
+    if (projectId.length > 100 || !/^[a-zA-Z0-9_\-./]+$/.test(projectId)) {
+      res.status(400).json(error('Invalid project_id: must be max 100 chars, alphanumeric with _ - . /'));
+      return;
+    }
     const result = await startWorker(role, projectId);
 
     if (!result.success) {
@@ -55,6 +59,10 @@ workersRouter.post('/:role/start', async (req: Request, res: Response) => {
 workersRouter.post('/:workerId/stop', async (req: Request, res: Response) => {
   try {
     const workerId = req.params.workerId as string;
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(workerId)) {
+      res.status(400).json(error('Invalid workerId format'));
+      return;
+    }
     const result = await stopWorker(workerId);
 
     if (!result.success) {
