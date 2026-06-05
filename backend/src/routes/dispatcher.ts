@@ -95,15 +95,23 @@ dispatcherRouter.post('/stop', async (_req, res, next) => {
 });
 
 // POST /api/v1/dispatcher/pause
-dispatcherRouter.post('/pause', (_req, res) => {
-  pauseDispatcher();
-  res.json(success(getDispatcherStatus()));
+dispatcherRouter.post('/pause', (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    pauseDispatcher();
+    res.json(success(getDispatcherStatus()));
+  } catch (err) {
+    next(err);
+  }
 });
 
 // POST /api/v1/dispatcher/resume
-dispatcherRouter.post('/resume', (_req, res) => {
-  resumeDispatcher();
-  res.json(success(getDispatcherStatus()));
+dispatcherRouter.post('/resume', (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    resumeDispatcher();
+    res.json(success(getDispatcherStatus()));
+  } catch (err) {
+    next(err);
+  }
 });
 
 // POST /api/v1/dispatcher/run-once

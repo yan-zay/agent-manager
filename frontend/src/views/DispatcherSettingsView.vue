@@ -519,6 +519,34 @@ function handleExport() {
   document.body.removeChild(a);
 }
 
+function handleLoadSavedConfig(projectId: string) {
+  selectedProjectId.value = projectId;
+  projectsStore.setCurrentProjectId(projectId);
+  loadConfig();
+}
+
+async function handleDeleteSavedConfig(projectId: string) {
+  if (!window.confirm(`Are you sure you want to delete configuration for "${projectId}"?`)) return;
+  loading.value = true;
+  pageError.value = null;
+  try {
+    const res = await api.deleteProjectConfig(projectId);
+    if (res.success) {
+      await loadSavedConfigs();
+      if (selectedProjectId.value === projectId) {
+        selectedProjectId.value = '';
+        applyConfig(createDefaultConfig());
+      }
+    } else {
+      pageError.value = res.error || 'Failed to delete config';
+    }
+  } catch (err) {
+    pageError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    loading.value = false;
+  }
+}
+
 watch(showEffectiveConfig, async (show) => {
   if (!show || !selectedProjectId.value) return;
   loadingEffective.value = true;
