@@ -1,13 +1,12 @@
 <template>
   <div class="not-found">
     <h1>404</h1>
-    <p>Page not found</p>
-    <router-link to="/">Go to Dashboard</router-link>
+    <p>页面未找到</p>
+    <router-link to="/">返回首页</router-link>
   </div>
 </template>
 
-<script setup lang="ts">
-</script>
+<script setup lang="ts"></script>
 
 <style scoped>
 .not-found {

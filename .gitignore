@@ -16,3 +16,7 @@ dist/
 
 # Local screenshots
 screenshots/
+
+.playwright-mcp
+output
+test-results

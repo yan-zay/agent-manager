@@ -1,20 +1,20 @@
 export interface ApiResponse<T = unknown> {
-  success: boolean;
-  data?: T;
-  error?: string;
+  success: boolean
+  data?: T
+  error?: string
   meta?: {
-    page?: number;
-    limit?: number;
-    total?: number;
-  };
+    page?: number
+    limit?: number
+    total?: number
+  }
 }
 
 export function success<T>(data: T, meta?: ApiResponse['meta']): ApiResponse<T> {
-  return { success: true, data, ...(meta ? { meta } : {}) };
+  return { success: true, data, ...(meta ? { meta } : {}) }
 }
 
 export function error(message: string): ApiResponse {
-  return { success: false, error: message };
+  return { success: false, error: message }
 }
 
 export function paginated<T>(
@@ -23,5 +23,5 @@ export function paginated<T>(
   page: number,
   limit: number
 ): ApiResponse<T[]> {
-  return { success: true, data, meta: { page, limit, total } };
+  return { success: true, data, meta: { page, limit, total } }
 }

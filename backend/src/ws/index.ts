@@ -1,269 +1,146 @@
-import fs from 'fs';
-import { Server as HttpServer } from 'http';
-import { Server, Socket } from 'socket.io';
-import { getDefaultProjectId } from '../config';
-import { tailLogFile, parseLogLine, resolveLogPath } from '../services/log-stream-service';
-import { getAllWorkers } from '../services/worker-service';
-import { getIssuesByState, IssueRow } from '../services/issue-service';
-import { getRecentEvents } from '../services/issue-log-service';
-import { subscribeDispatcher, setBroadcastCallback, getDispatcherStatus } from '../services/dispatcher/dispatcher-service';
+import { Server as HttpServer } from 'http'
+import { Server, Socket } from 'socket.io'
+import { sessionManager } from '../services/session/session-manager'
+import type { ChatMessage, TaskStatus } from '../types/session.js'
 
-interface LogSubscription {
-  socketId: string;
-  workerId: string;
-  stop: () => void;
-}
+// 消息去重：记录最近推送的消息 ID，避免 full snapshot 和 incremental 重复
+const recentMessageIds = new Map<string, Set<string>>()
+const MESSAGE_DEDUP_TTL = 5000 // 5 秒内相同消息不重复推送
 
-interface EmitTarget {
-  emit(event: string, ...args: unknown[]): unknown;
-}
+// 全量快照防抖：避免频繁触发 DB 查询
+const snapshotDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const SNAPSHOT_DEBOUNCE_MS = 300 // 300ms 防抖
 
-const logSubscriptions: LogSubscription[] = [];
-const dashboardSubscriptions = new Map<string, Set<string>>();
-let ioServer: Server | null = null;
-
-async function loadDashboardSnapshot(projectId: string) {
-  const [states, events, workers] = await Promise.all([
-    getIssuesByState(projectId),
-    getRecentEvents(projectId, 20),
-    getAllWorkers(),
-  ]);
-
-  const dispatcherStatus = getDispatcherStatus();
-  const dispatcherRunning = dispatcherStatus.status === 'running' || dispatcherStatus.status === 'paused';
-
-  return {
-    projectId,
-    states,
-    events,
-    workers,
-    dispatcherRunning,
-    dispatcherStatus: dispatcherStatus.status,
-  };
-}
-
-async function emitDashboardSnapshot(target: EmitTarget, projectId: string) {
-  const snapshot = await loadDashboardSnapshot(projectId);
-
-  target.emit('dashboard:update', {
-    projectId,
-    states: snapshot.states,
-    workers: snapshot.workers,
-    dispatcherRunning: snapshot.dispatcherRunning,
-    dispatcherStatus: snapshot.dispatcherStatus,
-  });
-
-  target.emit('dashboard:events', {
-    projectId,
-    events: snapshot.events,
-  });
-}
-
-export async function publishDashboard(projectId: string): Promise<void> {
-  if (!ioServer) return;
-  const room = ioServer.to(`dashboard:${projectId}`);
-  await emitDashboardSnapshot(room, projectId);
-}
-
-export async function publishIssueChanged(issue: IssueRow, logId?: number): Promise<void> {
-  if (!ioServer) return;
-
-  ioServer.emit('issue:changed', { issue, logId });
-  ioServer.emit('issue-log:new', {
-    projectId: issue.project_id,
-    issueId: issue.id,
-    logId,
-  });
-
-  await publishDashboard(issue.project_id);
-}
-
-export async function publishWorkersChanged(projectId?: string): Promise<void> {
-  if (!ioServer) return;
-
-  const workers = await getAllWorkers();
-  const dispatcherStatus = getDispatcherStatus();
-  const dispatcherRunning = dispatcherStatus.status === 'running' || dispatcherStatus.status === 'paused';
-
-  ioServer.emit('worker:changed', {
-    projectId,
-    workers,
-    dispatcherRunning,
-    dispatcherStatus: dispatcherStatus.status,
-  });
-
-  const projects = new Set(dashboardSubscriptions.keys());
-  if (projectId) projects.add(projectId);
-  await Promise.all(Array.from(projects).map(p => publishDashboard(p)));
-}
-
-function addDashboardSubscription(projectId: string, socketId: string): void {
-  const subscribers = dashboardSubscriptions.get(projectId) || new Set<string>();
-  subscribers.add(socketId);
-  dashboardSubscriptions.set(projectId, subscribers);
-}
-
-function removeDashboardSubscription(projectId: string, socketId: string): void {
-  const subscribers = dashboardSubscriptions.get(projectId);
-  if (!subscribers) return;
-
-  subscribers.delete(socketId);
-  if (subscribers.size === 0) {
-    dashboardSubscriptions.delete(projectId);
+function isDuplicateMessage(taskId: string, messageId: string): boolean {
+  const existing = recentMessageIds.get(taskId)
+  const taskMessages = existing ?? new Set<string>()
+  if (!existing) {
+    recentMessageIds.set(taskId, taskMessages)
   }
-}
 
-function removeAllDashboardSubscriptions(socketId: string): void {
-  for (const projectId of Array.from(dashboardSubscriptions.keys())) {
-    removeDashboardSubscription(projectId, socketId);
+  if (taskMessages.has(messageId)) {
+    return true
   }
+
+  taskMessages.add(messageId)
+  // 清理过期消息 ID
+  setTimeout(() => {
+    taskMessages.delete(messageId)
+    if (taskMessages.size === 0 && recentMessageIds.get(taskId) === taskMessages) {
+      recentMessageIds.delete(taskId)
+    }
+  }, MESSAGE_DEDUP_TTL)
+  return false
 }
 
-export function setupWebSocket(httpServer: HttpServer): Server {
+// 增量更新事件类型
+export interface TaskMessageAddedEvent {
+  taskId: string
+  message: ChatMessage
+}
+
+export interface TaskStatusChangedEvent {
+  taskId: string
+  status: TaskStatus
+}
+
+export function setupWebSocket(httpServer: HttpServer, corsOrigin: string): Server {
   const io = new Server(httpServer, {
-    cors: { origin: true },
+    cors: {
+      origin: corsOrigin,
+      credentials: true,
+    },
     serveClient: false,
-  });
-  ioServer = io;
+  })
+
+  // 监听 sessionManager 的任务更新事件（防抖推送完整快照）
+  sessionManager.on('task:updated', (taskId: string) => {
+    // 防抖：避免短时间内多次触发全量查询
+    const existingTimer = snapshotDebounceTimers.get(taskId)
+    if (existingTimer) {
+      clearTimeout(existingTimer)
+    }
+
+    snapshotDebounceTimers.set(
+      taskId,
+      setTimeout(async () => {
+        snapshotDebounceTimers.delete(taskId)
+        try {
+          const task = await sessionManager.getTask(taskId)
+          if (task) {
+            io.to(`task:${taskId}`).emit('task:update', task)
+          }
+        } catch (err) {
+          console.error(`[ws] Failed to publish task update for ${taskId}:`, err)
+        }
+      }, SNAPSHOT_DEBOUNCE_MS)
+    )
+  })
+
+  // 监听消息添加事件（增量推送，带去重）
+  sessionManager.on('message:added', (taskId: string, message: ChatMessage) => {
+    if (isDuplicateMessage(taskId, message.id)) {
+      return // 跳过重复消息
+    }
+    io.to(`task:${taskId}`).emit('task:message-added', {
+      taskId,
+      message,
+    } as TaskMessageAddedEvent)
+  })
+
+  // 监听状态变更事件
+  sessionManager.on('status:changed', (taskId: string, status: TaskStatus) => {
+    io.to(`task:${taskId}`).emit('task:status-changed', {
+      taskId,
+      status,
+    })
+  })
 
   io.on('connection', (socket: Socket) => {
-    console.log(`[ws] Client connected: ${socket.id}`);
+    console.log(`[ws] Client connected: ${socket.id}`)
 
-    socket.on('dashboard:subscribe', async (data: { projectId: string }) => {
+    // Task events — client subscribes to get realtime task updates
+    socket.on('task:subscribe', async (data: { taskId: string }) => {
       try {
-        const projectId = data?.projectId || getDefaultProjectId();
-        addDashboardSubscription(projectId, socket.id);
-        socket.join(`dashboard:${projectId}`);
-        await emitDashboardSnapshot(socket, projectId);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        socket.emit('dashboard:error', { message });
-      }
-    });
+        const taskId = data?.taskId
+        if (
+          typeof taskId !== 'string' ||
+          !/^\d{1,19}$/.test(taskId) ||
+          BigInt(taskId) <= 0n ||
+          BigInt(taskId) > 9223372036854775807n
+        ) {
+          socket.emit('task:error', { message: 'A valid taskId is required' })
+          return
+        }
+        socket.join(`task:${taskId}`)
+        console.log(`[ws] Client ${socket.id} subscribed to task ${taskId}`)
 
-    socket.on('dashboard:unsubscribe', (data: { projectId: string }) => {
-      if (data?.projectId) {
-        socket.leave(`dashboard:${data.projectId}`);
-        removeDashboardSubscription(data.projectId, socket.id);
-      }
-    });
-
-    socket.on('logs:subscribe', async (data: { workerId: string }) => {
-      const workerId = data.workerId;
-
-      // Prevent duplicate subscriptions
-      const existing = logSubscriptions.filter(
-        s => s.socketId === socket.id && s.workerId === workerId
-      );
-      for (const sub of existing) {
-        sub.stop();
-        const idx = logSubscriptions.indexOf(sub);
-        if (idx !== -1) logSubscriptions.splice(idx, 1);
-      }
-
-      const logPath = resolveLogPath(workerId);
-
-      if (!logPath) {
-        socket.emit('log:error', { message: `No log file found for worker: ${workerId}` });
-        return;
-      }
-
-      // Send recent lines (last 100)
-      try {
-        const content = await fs.promises.readFile(logPath, 'utf-8');
-        const lines = content.split('\n').filter((l: string) => l.trim()).slice(-100);
-        for (const line of lines) {
-          socket.emit('log:line', parseLogLine(line, workerId));
+        // Send current task state immediately (full snapshot)
+        const task = await sessionManager.getTask(taskId)
+        if (task) {
+          socket.emit('task:update', task)
+        } else {
+          socket.leave(`task:${taskId}`)
+          socket.emit('task:error', { message: 'Task not found' })
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        socket.emit('log:error', { message: `Failed to read log file: ${message}` });
-        return;
+        const message = err instanceof Error ? err.message : String(err)
+        socket.emit('task:error', { message })
       }
+    })
 
-      // Start tailing
-      const stop = tailLogFile(
-        logPath,
-        workerId,
-        (parsedLine) => {
-          socket.emit('log:line', parsedLine);
-        },
-        (err) => {
-          socket.emit('log:error', { message: err.message });
-        }
-      );
-
-      logSubscriptions.push({ socketId: socket.id, workerId, stop });
-    });
-
-    socket.on('logs:unsubscribe', (data: { workerId: string }) => {
-      const idx = logSubscriptions.findIndex(
-        s => s.socketId === socket.id && s.workerId === data.workerId
-      );
-      if (idx !== -1) {
-        logSubscriptions[idx].stop();
-        logSubscriptions.splice(idx, 1);
+    socket.on('task:unsubscribe', (data: { taskId: string }) => {
+      const taskId = data?.taskId
+      if (typeof taskId === 'string') {
+        socket.leave(`task:${taskId}`)
+        console.log(`[ws] Client ${socket.id} unsubscribed from task ${taskId}`)
       }
-    });
+    })
 
     socket.on('disconnect', () => {
-      console.log(`[ws] Client disconnected: ${socket.id}`);
-      removeAllDashboardSubscriptions(socket.id);
-      const toRemove = logSubscriptions.filter(s => s.socketId === socket.id);
-      for (const sub of toRemove) {
-        sub.stop();
-      }
-      for (let i = logSubscriptions.length - 1; i >= 0; i--) {
-        if (logSubscriptions[i].socketId === socket.id) {
-          logSubscriptions.splice(i, 1);
-        }
-      }
-    });
+      console.log(`[ws] Client disconnected: ${socket.id}`)
+    })
+  })
 
-    // Dispatcher events — client subscribes to get realtime dispatcher updates
-    socket.on('dispatcher:subscribe', async () => {
-      try {
-        socket.join('dispatcher');
-        // Send current status immediately
-        const { getDispatcherStatus, getRecentDispatcherEvents: getDispEvents } = await import('../services/dispatcher/dispatcher-service');
-        socket.emit('dispatcher:status', getDispatcherStatus());
-        socket.emit('dispatcher:events', getDispEvents({ limit: 50 }));
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        socket.emit('dispatcher:error', { message });
-      }
-    });
-
-    socket.on('dispatcher:unsubscribe', () => {
-      socket.leave('dispatcher');
-    });
-  });
-
-  // Subscribe to dispatcher lifecycle events and broadcast to dispatcher room only
-  subscribeDispatcher((event: unknown) => {
-    const e = event as { type: string; data: unknown };
-    const dispatcherRoom = ioServer?.to('dispatcher');
-    if (!dispatcherRoom) return;
-
-    if (e.type === 'dispatcher:status') {
-      dispatcherRoom.emit('dispatcher:status', e.data);
-    } else if (e.type === 'dispatcher:event') {
-      dispatcherRoom.emit('dispatcher:event', e.data);
-    } else if (e.type === 'dispatcher:queue') {
-      dispatcherRoom.emit('dispatcher:queue', e.data);
-    } else if (e.type === 'dispatcher:error') {
-      dispatcherRoom.emit('dispatcher:error', e.data);
-    } else if (e.type === 'dispatcher:cycle-start') {
-      dispatcherRoom.emit('dispatcher:cycle-start', e.data);
-    } else if (e.type === 'dispatcher:cycle-end') {
-      dispatcherRoom.emit('dispatcher:cycle-end', e.data);
-    }
-  });
-
-  // Set broadcast callback for dispatcher events emitted via emitDispatcherEvent
-  setBroadcastCallback((event) => {
-    ioServer?.to('dispatcher').emit('dispatcher:event', event);
-  });
-
-  return io;
+  return io
 }

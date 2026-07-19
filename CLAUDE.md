@@ -1,81 +1,704 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+本文件为 Claude Code (claude.ai/code) 在本仓库中工作时提供指导。
 
-## What This Is
+## 项目简介
 
-AI-Factory Manager — a local-only web control panel for observing and manually controlling an AI-Factory multi-agent system. The AI-Factory has four agent roles (A-Architect, B-Worker, C-Reviewer, D-Dispatcher) that collaborate on GitHub issues through a state-machine workflow. This Manager reads external state from the filesystem (`D:/WorkSpace/AI-Factory/`) and MySQL.
+AI-Factory Manager — 本地 Web 控制面板，用于**多模型协作开发**。系统通过 A (Claude Code)、B (Codex)、C (CodeWhale) 三个 AI Agent 的协作，完成从需求分析到代码开发的全流程。
 
-Current Manager repository path on this workstation: `D:/WorkSpace/github/agent-manager`.
+**核心理念**：参考 Codex 客户端的工作方式，让多个 AI Agent 像聊天群一样交流，用户可以实时看到他们的思考过程和交互。
 
-Phase 1: observation + manual control only. Does not replace the D-Dispatcher.
+**项目定位**：AI 开发控制台 / AI Development Control Plane — 核心不是"替代 Claude Code/Codex/CodeWhale 执行"，而是把它们的计划、审查、执行、证据、人工决策、失败恢复统一管起来。
 
-## Commands
+### 当前项目阶段：内测
 
-### Backend (from `backend/`)
+- 当前系统尚未正式投入生产使用，数据和接口兼容性不是阻止正确设计的理由。
+- 为了简化调用链、修正数据模型或提高闭环可靠性，可以直接重构或重写任何模块，不要求保留不合理的旧实现。
+- 重构仍必须保留可验证的迁移、测试和回滚边界，不得用静默数据丢失换取兼容。
+- Agent 角色间传递默认采用无损契约：不做字段级静默截断；只执行目标角色可动态配置的总输入/总输出硬上限，超过时明确失败并记录监控证据。
+
+## 业务流程
+
+### 1. 创建任务
+- 用户输入任务名称和需求
+- 选择工作区（项目目录和 Git 分支）
+- 可选：开启 Ultracode、Workflow、自动执行模式
+
+### 2. 方案生成（聊天群式交互）
+```
+用户 → 创建任务
+A → 思考过程（显示在聊天界面）
+A → 生成开发方案（显示在聊天界面）
+B → 审查意见（显示在聊天界面）
+C → 审查意见（显示在聊天界面）
+A → 决策（采纳/拒绝建议，显示在聊天界面）
+A → 输出最终方案（显示在聊天界面）
+```
+
+### 3. 人工确认
+- 用户查看整个讨论过程
+- 批准或拒绝方案
+- 拒绝时提供反馈 → A 根据反馈重新生成方案 → B/C 再审
+
+### 4. 执行开发
+- A 执行代码开发
+- 修复轮 A 不自行运行构建或测试；控制面在 A 返回后统一执行并持久化 Verification Profile
+- B/C 在只读沙箱中进行代码审查（基于 baseCommit diff、未跟踪文件和控制面验证结果）
+- 控制面 `verificationResults` 是测试状态的权威证据；A/reviewer 未自行重跑不能据此声称“未经验证”
+- 人工模式发现问题时持久化为 `reviewing + paused run`，逐项决策后显式继续
+- 人工 decision comment 优先于 reviewer suggestion；人工执行指导按同一 reviewer 快照生效，审查期间更新会使旧审查失效
+- 至少一个 reviewer 成功且所有成功 reviewer 无问题后才算收敛
+
+### 5. 完成任务
+- 所有审查通过后进入 `awaiting_acceptance`
+- 人工可从 `awaiting_acceptance` 要求继续修改，保留任务分支和历史运行
+- 只有人工最终验收后才标记 `completed`
+
+## 当前执行隔离策略：严格分支模式
+
+当前项目优先实现**严格分支模式**，暂不把 Git worktree 作为 P0 需求。
+
+### 为什么暂不强制 worktree
+- 实际使用以单任务串行开发为主时，功能分支 + 当前项目目录已经能满足主要开发流程
+- A 负责执行，B/C 负责审查，默认不让多个 Agent 在同一个项目上并行写代码
+- worktree 更适合多任务并行、高风险自动执行、保留多个任务现场等后续增强场景
+- 过早引入 worktree 会增加路径管理、清理、分支同步、依赖安装和 UI 复杂度
+
+### 严格分支模式要求
+- 执行前必须确认目标项目是 Git 仓库，并记录 `baseCommit`
+- 执行前检查工作区 dirty state；存在未提交变更时必须阻止执行或要求人工确认
+- 每个任务使用独立任务分支，例如 `ai-task/{taskId}` 或 `ai-task/{taskId}-{slug}`
+- `/execute` 前确保当前工作区已经切换到任务分支，且分支从记录的 base commit 创建或可验证
+- 同一个 `projectPath` 同一时间只允许一个任务处于 `executing/reviewing`，避免多个任务写同一个工作区
+- 执行后必须保存 diff、changed files、测试命令、测试输出、失败日志和最终执行报告
+- 支持一键生成 commit 或回滚到执行前状态
+- `branch` 字段不能只作为 prompt 文本使用；后端必须真实校验/切换/记录当前分支
+
+### 未来可选增强：worktree 隔离模式
+- worktree 作为后续可选模式，不替代严格分支模式
+- 适用场景：多任务并行、自动执行任务、高风险大改动、需要保留任务现场、需要多实现对比
+- 未来可提供三档模式：`current-directory`（人工监督）、`strict-branch`（默认推荐）、`worktree`（强隔离）
+
+## 核心功能
+
+### 聊天群式交互界面
+- 所有 Agent 的思考过程都作为消息显示
+- 审查意见、决策、操作都实时显示
+- 用户可以像看聊天记录一样查看整个协作过程
+
+### 消息类型
+| 类型 | 图标 | 说明 |
+|------|------|------|
+| system | ⚙ | 系统消息 |
+| thinking | 💭 | Agent 的思考过程 |
+| plan | 📋 | 开发方案 |
+| review | 🔍 | 审查意见 |
+| decision | ✅ | 决策（采纳/拒绝） |
+| action | ⚡ | 操作 |
+
+### Agent 角色
+| 角色 | 工具 | 头像 | 职责 |
+|------|------|------|------|
+| A | Claude Code + DeepSeek V4 Pro | 紫色 | 默认主力，生成方案并执行代码 |
+| B | Codex + GPT-5.5 | 粉色 | 次主力/可切换主力，审查方案与代码 |
+| C | CodeWhale + DeepSeek V4 Pro | 蓝色 | 非主力 reviewer，审查方案与代码 |
+| 人工 | 用户 | 👤 | 确认方案，提供反馈 |
+
+## 命令
+
+### 后端（从 `backend/` 目录）
 ```bash
 npm install
-npm run dev          # tsx watch — hot-reload dev server on :3001
-npm test             # node:test via tsx, focused backend unit coverage
+npm run dev          # tsx watch — 热重载开发服务器，端口 :3001
+npm test             # node:test + tsx，后端单元测试（190 个用例）
 npm run build        # tsc → dist/
 npm start            # node dist/index.js
 ```
 
-### Frontend (from `frontend/`)
+### 前端（从 `frontend/` 目录）
 ```bash
 npm install
-npm run dev          # vite dev server on :5173, proxies /api and /socket.io to :3001
+npm run dev          # Vite 开发服务器，端口 :5173，代理 /api 和 /socket.io 到 :3001
 npm run build        # vue-tsc && vite build
-npm run preview      # vite preview of production build
+npm run preview      # Vite 预览生产构建
+npm run test:e2e     # Playwright E2E 测试
 ```
 
-### Tests
-Backend has a small `node:test` suite run through `tsx --test "src/**/*.test.ts"` covering request validation, state-machine rules, and log parsing. Frontend validation is currently build/typecheck via `npm run build`.
+### E2E 测试（从根目录）
+```bash
+npm run test:e2e     # 运行前后端集成测试
+```
 
-## Architecture
+## 架构
 
 ```
 backend/                    Express + TypeScript (CommonJS, ES2022)
   src/
-    index.ts                Entry — Express + Socket.IO setup, mounts routes
-    config.ts               Loads MySQL creds from env vars, projects from YAML
-    db.ts                   mysql2/promise pool, query/queryOne/execute helpers
-    routes/                 Express routers mounted at /api/v1/*
-    services/               Business logic (issue state machine, worker mgmt, heartbeat)
-    ws/                     Socket.IO event handlers + dashboard/issue/worker broadcast helpers
-    utils/                  paths.ts (hardcoded D:/WorkSpace/AI-Factory paths), result.ts (API envelope), http.ts, yaml.ts
+    index.ts                入口 — Express + Socket.IO 设置，挂载路由，注册 Agent
+    config.ts               从环境变量加载 MySQL 凭据
+    db.ts                   mysql2/promise 连接池
+    migrate.ts              启动时自动迁移（建表 + ENUM 升级 + base_commit 列）
+    routes/
+      tasks.ts              任务 CRUD + 操作 API（plan/approve/execute/complete/stop/chat/review-decision/commit/rollback/agent-config/runs/export/import）
+      workspace.ts          工作区扫描 + Git 分支 + 验证 + Verification Profile API
+      settings.ts           系统设置 + Agent 配置 + 动态内容限制 + 健康检查 + 统计 API
+    services/
+      session/
+        session-manager.ts      会话管理器（任务 CRUD、消息、方案、审查、JSON 字段原子更新、并发锁）
+        agent-orchestrator.ts   Agent 编排器（方案循环、执行循环、收敛判断、证据提取、验证触发）
+      agent/
+        base-adapter.ts         Agent 适配器基类（异步 CLI、跨平台、重试、任务级进程树跟踪）
+        claude-code-adapter.ts  Claude Code CLI 适配器
+        codex-adapter.ts        Codex CLI 适配器
+        codewhale-adapter.ts    CodeWhale CLI/HTTP 适配器
+        provider-registry.ts    Provider 注册表（解耦角色→Provider→Adapter 映射）
+      agent-invocation-service.ts Agent 调用 span 持久化与 task/run/iteration/role 聚合
+      content-limit-service.ts 动态任务字段与 A/B/C 输入输出字符上限
+      git-service.ts        严格分支模式 Git 操作（execFileSync 防注入、checkout/commit/rollback/verify）
+    types/
+      session.ts            会话类型定义（TaskStatus 含 awaiting_acceptance）
+      agent.ts              Agent 适配器类型（含 cliPath 属性）
+      api.ts                API 类型定义
+    utils/
+      http.ts               HTTP 工具函数
+      result.ts             统一响应格式
+      paths.ts              路径工具
+    schema/
+      04-tasks-table.sql    任务表 + task_logs（含 base_commit 列）
+      07-settings-table.sql 设置表（Agent 配置持久化）
+      08-task-runs-table.sql 运行实例表
+      09-verification-profiles.sql 验证配置表
+      10-agent-invocations.sql Agent 调用监控表
 
-frontend/                   Vue 3 + Vite (ESM, ES2022)
+frontend/                   Vue 3 + Vite + Element Plus
   src/
-    main.ts                 App bootstrap — installs Naive UI, Pinia, Router
-    views/                  Page-level components (lazy-loaded routes)
-    components/             Reusable UI (layout/, dashboard/, issues/)
-    stores/                 Pinia composition-style stores (dashboard, issues, workers, logs)
-    composables/            useApi.ts (typed fetch wrapper), useSocket.ts (Socket.IO client)
-    router/index.ts         HTML5 history mode, all routes lazy-loaded
+    main.ts                 应用引导
+    views/
+      TaskConsoleView.vue   任务控制台（主页面，含 retry/commit/rollback 处理）
+      SettingsView.vue      设置页面（Agent 配置 + 健康检查 + 系统统计）
+      NotFoundView.vue      404 页面
+    components/
+      TaskList.vue          任务列表组件（搜索、加载更多）
+      TaskHeader.vue        任务头部（状态、生成方案、开始执行、验收完成、提交变更、回滚代码、运行记录、三种重试按钮）
+      MessageList.vue       消息列表（Markdown 渲染、XSS 防护）
+      ChatInput.vue         聊天输入组件
+      CreateTaskDialog.vue  创建任务对话框（项目选择、分支选择）
+      ApproveDialog.vue     人工确认对话框
+      ReviewPanel.vue       代码审查面板（决策状态、comment 输入、采纳/拒绝/稍后/待决策统计）
+      TaskTimeline.vue      任务时间线
+      PlanDiff.vue          方案版本对比
+      TokenCostTrend.vue    Token 消耗趋势
+      AgentConfigPanel.vue  任务级 Agent 配置面板（provider/model/cliPath/enabled）
+      RunDetailDialog.vue   运行与调用监控（轮次、角色字符/Token、调用 span）
+    composables/
+      useTaskApi.ts         任务 API（含运行记录、调用监控、审查决策和 Git 操作）
+      useTaskWebSocket.ts   任务 WebSocket（增量推送 + 自动重连）
+      useApi.ts             通用 API（含健康、统计、Agent 和动态内容限制配置）
+    types/
+      task.ts               任务类型定义（ExecutionVersion 含 changedFiles/testCommand/failureLog；CodeIssue 含 decision/comment/decidedAt）
+    utils/
+      format.ts             格式化工具函数（时间、数字、文件大小）
+      status.ts             状态工具（getStatusType/getStatusLabel/getAgentLabel/getAvatarLabel）
+    router/
+      index.ts              路由配置
 ```
 
-## Key Patterns
+## 数据库
 
-- **API envelope**: All REST responses use `{ success, data?, error?, meta? }` from `backend/src/utils/result.ts`.
-- **No ORM**: All DB access is hand-written parameterized SQL via `mysql2`. Tables: `issues`, `issues_log`.
-- **State machine**: Issue workflow transitions are enforced in `backend/src/services/issue-service.ts`. Valid transitions: `new→ready_dev→dev_ing→ready_review→review_ing→waiting_merge→completed`, with `blocked`/`cancelled` as escape states.
-- **Manual transition audit**: Manual transitions update `issues` and insert `issues_log` inside one MySQL transaction. `waiting_merge -> completed` verifies the associated GitHub PR is merged before the transition.
-- **Worker management**: B/C workers are spawned via `powershell.exe` (not `pwsh`). Stop uses Windows `taskkill.exe /T /F` as a fallback before removing Manager registry entries. Worker state is discovered from heartbeat JSON files and log files on disk under `D:/WorkSpace/AI-Factory/`.
-- **Real-time**: Socket.IO for dashboard updates (`dashboard:subscribe`), issue/worker change notifications, and log tailing (`logs:subscribe`). Frontend composables in `useSocket.ts`.
-- **Config**: MySQL via env vars (`AI_FACTORY_MYSQL_*`), projects via YAML at the path defined in `backend/src/utils/paths.ts`.
+### tasks 表
+```sql
+CREATE TABLE tasks (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  description TEXT,
+  requirement TEXT NOT NULL,
+  status ENUM('planning','plan_ready','approved','executing','reviewing','awaiting_acceptance','completed','failed','cancelled') NOT NULL DEFAULT 'planning',
+  auto_execute BOOLEAN DEFAULT FALSE,
+  ultracode BOOLEAN DEFAULT FALSE,
+  workflow BOOLEAN DEFAULT FALSE,
+  project_name VARCHAR(255),
+  project_path VARCHAR(500),
+  branch VARCHAR(100) DEFAULT 'main',
+  base_commit VARCHAR(40) DEFAULT NULL COMMENT '执行前基准 commit SHA',
+  messages JSON,
+  plan_versions JSON,
+  final_plan JSON,
+  human_approval JSON,
+  execution_versions JSON,
+  code_reviews JSON,
+  agent_config JSON,
+  token_usage JSON,
+  created_at TIMESTAMP,
+  updated_at TIMESTAMP
+);
+```
 
-## Environment Variables
+### task_runs 表
+```sql
+CREATE TABLE task_runs (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  task_id BIGINT NOT NULL,
+  run_type ENUM('plan', 'execute') NOT NULL,
+  status ENUM('running', 'paused', 'completed', 'failed', 'cancelled') NOT NULL DEFAULT 'running',
+  agent_role ENUM('A', 'B', 'C') NOT NULL DEFAULT 'A',
+  result JSON,
+  error_message TEXT,
+  started_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  completed_at TIMESTAMP NULL,
+  INDEX idx_task_id (task_id),
+  FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+```
 
-| Variable | Purpose |
-|----------|---------|
-| `AI_FACTORY_MYSQL_HOST/PORT/DATABASE/USER/PASSWORD` | MySQL connection (all required) |
-| `AI_FACTORY_MANAGER_PORT` | Backend listen port (default: 3001) |
-| `AI_FACTORY_MANAGER_HOST` | Backend listen host (default: localhost) |
-| `GH_TOKEN` or `GITHUB_TOKEN` | GitHub API access |
+### settings 表
+```sql
+CREATE TABLE settings (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `key` VARCHAR(100) NOT NULL UNIQUE,
+  value JSON NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_key (`key`)
+);
+```
 
-## Constraints
+### verification_profiles 表
+```sql
+CREATE TABLE verification_profiles (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  project_path VARCHAR(500) NOT NULL,
+  name VARCHAR(255) NOT NULL DEFAULT 'Default',
+  commands JSON NOT NULL COMMENT '[{"name":"test","command":"npm test","required":true,"timeout":120000}]',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE INDEX idx_project_path (project_path)
+);
+```
 
-- Localhost only — not exposed to network
-- Windows-specific: uses `powershell.exe` for process spawning
-- No migration files — assumes `issues` and `issues_log` tables already exist in MySQL
+### 时区处理
+
+- MySQL 连接时区：`+00:00`（UTC），见 `backend/src/db.ts`
+- SQL 时间戳：使用 `UTC_TIMESTAMP()` 而非 `NOW()`，确保与连接时区一致
+- Schema 默认值：`CURRENT_TIMESTAMP` 使用服务器本地时间（应用代码会覆盖）
+- 前端显示：`toLocaleString('zh-CN')` 自动转换为用户本地时区
+
+## API 接口
+
+### 任务管理
+- `GET /api/v1/tasks` — 获取任务列表（支持分页：page, limit, status, projectPath, summary）
+- `GET /api/v1/tasks/:id` — 获取任务详情
+- `POST /api/v1/tasks` — 创建任务
+- `DELETE /api/v1/tasks/:id` — 删除任务
+
+### 任务操作
+- `POST /api/v1/tasks/:id/plan` — 生成方案（防止重复启动，失败标记 failed）
+- `POST /api/v1/tasks/:id/approve` — 人工确认（拒绝时自动回流到 A）
+- `POST /api/v1/tasks/:id/execute` — 开始或继续执行（approved/failed/reviewing/awaiting_acceptance → 执行循环）
+- `POST /api/v1/tasks/:id/guidance` — 持久化执行阶段人工指导，在下一个 Agent 边界生效
+- `POST /api/v1/tasks/:id/complete` — 人工验收（awaiting_acceptance → completed）
+- `POST /api/v1/tasks/:id/stop` — 停止任务
+- `POST /api/v1/tasks/:id/chat` — 与 A 对话
+- `POST /api/v1/tasks/:id/review-decision` — 审查决策（adopted/rejected/deferred + comment）
+- `POST /api/v1/tasks/:id/commit` — 提交任务分支变更（严格分支模式）
+- `POST /api/v1/tasks/:id/rollback` — 回滚到基准 commit（严格分支模式）
+- `PUT /api/v1/tasks/:id/agent-config` — 更新任务级 Agent 配置覆盖
+- `GET /api/v1/tasks/:id/runs` — 获取运行实例列表
+- `GET /api/v1/tasks/:id/monitoring` — 获取循环轮次、角色流量和逐调用 span
+- `GET /api/v1/tasks/:id/export` — 导出任务数据
+- `POST /api/v1/tasks/import` — 导入任务数据
+
+### 工作区
+- `GET /api/v1/workspace/projects` — 获取项目列表
+- `GET /api/v1/workspace/branches?path=xxx` — 获取 Git 分支
+- `GET /api/v1/workspace/validate?path=xxx` — 验证工作区
+- `GET /api/v1/workspace/verification?path=xxx` — 获取项目验证配置
+- `PUT /api/v1/workspace/verification` — 更新项目验证配置
+
+### 设置
+- `GET /api/v1/settings/status` — 系统状态检查
+- `GET /api/v1/settings/agents` — 获取 Agent 配置
+- `PUT /api/v1/settings/agents` — 更新 Agent 配置（持久化到数据库）
+- `GET /api/v1/settings/content-limits` — 获取任务字段与 A/B/C I/O 字符上限
+- `PUT /api/v1/settings/content-limits` — 更新动态字符上限；活跃任务期间禁止修改
+- `GET /api/v1/settings/agents/health` — Agent CLI 可执行性检查（命令存在、响应时间）
+- `POST /api/v1/settings/agents/:role/probe` — 用户显式触发真实推理/鉴权探测
+- `GET /api/v1/settings/stats` — 系统统计（任务数、状态分布、活跃度）
+
+## WebSocket 事件
+
+### 任务订阅
+- `task:subscribe` — 订阅任务更新
+- `task:unsubscribe` — 取消订阅
+
+### 任务更新（关键变更快照）
+- `task:update` — 创建 run、写入执行版本等关键变更后的任务快照
+
+### 增量更新
+- `task:message-added` — 新消息到达
+- `task:status-changed` — 任务状态变更
+
+## 环境变量
+
+| 变量 | 用途 |
+|------|------|
+| `AI_FACTORY_MYSQL_HOST/PORT/DATABASE/USER/PASSWORD` | MySQL 连接 |
+| `AI_FACTORY_MANAGER_PORT` | 后端端口（默认：3001） |
+| `AI_FACTORY_MANAGER_HOST` | 后端主机（默认：localhost） |
+| `AI_FACTORY_ROOT` | AI-Factory 根目录（默认：D:/WorkSpace/AI-Factory） |
+| `AI_FACTORY_PROJECT_ROOTS` | 允许扫描的项目目录（逗号分隔） |
+| `AI_FACTORY_CORS_ORIGIN` | CORS 允许的来源（默认：http://localhost:5173） |
+| `AI_FACTORY_E2E_MYSQL_DATABASE` | 浏览器 E2E 专用库，名称必须以 `_e2e` 结尾 |
+| `GH_TOKEN` / `GITHUB_TOKEN` | GitHub API 访问令牌 |
+
+## 共享工具函数
+
+### 后端
+- `utils/paths.ts` — 路径验证：`getAllowedProjectRoots()`、`isValidProjectPath()`
+- `utils/http.ts` — HTTP 工具：`getSafeErrorMessage()`、`getErrorStatus()`、`getErrorMessage()`
+- `utils/result.ts` — 响应格式：`success()`、`error()`
+
+### 前端
+- `utils/format.ts` — 格式化：`formatTime()`、`formatNumber()`
+- `utils/status.ts` — 状态工具：`getStatusType()`、`getStatusLabel()`、`getAgentLabel()`、`getAvatarLabel()`
+- `composables/useTaskApi.ts` — 任务 API：统一错误处理、加载状态
+- `composables/useApi.ts` — 通用 API：settings、health 端点
+
+## 约束
+
+- 仅限本地 — 不暴露到网络
+- 跨平台支持：Windows (PowerShell) / macOS/Linux (bash)
+- Agent 通过 CLI 调用（claude、codex、codewhale）
+- 数据库使用 MySQL，任务 ID 使用自增 BIGINT
+
+## 配置文件
+
+### .env.example
+项目根目录包含 `.env.example` 文件，列出所有环境变量。使用方法：
+```bash
+cp .env.example .env
+# 编辑 .env 填入实际值
+```
+
+### ESLint + Prettier
+```bash
+npm run lint        # 检查代码规范
+npm run lint:fix    # 自动修复
+npm run format      # 格式化代码
+```
+
+### Vitest（前端单元测试）
+```bash
+cd frontend
+npm run test        # 运行测试
+npm run test:watch  # 监听模式
+```
+
+## Agent CLI 调用关键信息
+
+### Claude Code
+```bash
+# 非交互式调用
+claude -p --output-format json --max-turns 50 --permission-mode auto
+
+# 输出格式
+{"type":"result","result":"实际内容","usage":{"input_tokens":N,"output_tokens":N},...}
+
+# 关键点
+- 使用 `--output-format json` 获取结构化输出
+- 提取 `result` 字段作为消息内容
+- writable 调用使用 `--permission-mode auto`；只读调用使用 `dontAsk`，通过 `--tools Read,Glob,Grep` 强制只读并禁用会话持久化，避免 `plan` 模式引入外部计划文件和 `ExitPlanMode` 协议
+- writable 调用支持会话连续性（通过 session_id），只读审查不复用会话
+- Token 输入统计包含普通输入、cache creation 和 cache read
+```
+
+### Codex
+```bash
+# 非交互式调用
+cat prompt.txt | codex exec --json --ephemeral --sandbox read-only -
+
+# 输出格式
+{"type":"thread.started","thread_id":"..."}
+{"type":"item.completed","item":{"type":"agent_message","text":"实际输出"}}
+{"type":"turn.completed","usage":{"input_tokens":N,"output_tokens":N}}
+
+# 关键点
+- 从 stdin 读取 prompt，使用临时会话避免污染用户会话
+- reviewer 使用 `read-only`，执行者使用 `workspace-write`
+- 逐行解析 JSONL，提取最后一条 `agent_message`、精确 Token 和 thread ID
+- `error`、`turn.failed` 或没有最终消息都视为失败，不能伪装成成功审查
+```
+
+### CodeWhale
+```bash
+# 非交互式调用
+codewhale --model deepseek-v4-pro --sandbox-mode read-only exec --auto --output-format stream-json "<prompt>"
+
+# 关键点
+- 短 prompt 使用 argv；超过 Windows 命令行限制时写入目标仓库 `.git/ai-factory-prompts/` 的 UTF-8 文件，再传递只读文件指令
+- reviewer 使用 `read-only`，执行者使用 `workspace-write`
+- 解析 stream-json，提取最终消息、精确 token 和结构化错误
+- 代码审查 JSON 内部引用不得使用未转义 ASCII 双引号，输出前按 `JSON.parse` 语义自检
+```
+
+## V5.2 核心改进记录
+
+### 1. 安全加固
+- 路径遍历防护：workspace 路由验证所有路径参数
+- CORS 限制：从环境变量读取允许的来源
+- Shell 注入修复：CodeWhale 使用 stdin 传递 prompt
+- WebSocket CORS：与 Express 使用相同的 CORS 配置
+
+### 2. 类型安全
+- TaskRow/TaskSummaryRow 接口替代 any 类型
+- 消除所有 `as any` 类型转换
+- 消除所有 `catch (err: any)` 模式
+- 统一 AgentConfig 类型（重命名为 TaskAgentConfig）
+
+### 3. 代码清理
+- 移除 V4 遗留代码（~8000 行）
+- 移除未使用的依赖（dayjs）
+- 移除未使用的导出函数
+- 移除未使用的组件和目录
+- 统一 API 层（useTaskApi + useApi）
+
+### 4. 性能优化
+- YAML 配置文件缓存（5 分钟 TTL）
+- WebSocket 消息增量推送，关键结构变更才发送任务快照
+- Markdown 渲染缓存（按消息 ID）
+- Element Plus 图标按需导入
+
+### 5. UX 改进
+- 任务列表加载状态（v-loading）
+- 空状态提示（el-empty）
+- WebSocket 连接状态指示器
+- WebSocket 自动重连 + 手动重连按钮
+- 所有错误有用户反馈（ElMessage）
+- 所有表单有验证提示
+
+### 6. 测试覆盖
+- 后端：190 个测试（状态机、路由、适配器、调用监控、真实子进程树、临时 Git 仓库、工具函数）
+- 前端：60 个单元测试
+- 浏览器：7 个隔离 E2E，用唯一任务夹具并按 ID 清理
+- Vitest 配置 + happy-dom 环境
+
+### 7. 工具链
+- ESLint + Prettier 配置
+- Element Plus 自动导入（unplugin-vue-components）
+- .env.example 环境变量文档
+
+## V5.0/V5.1 核心改进记录
+
+### 1. V1-V4 遗留代码清理
+- 删除约 8000 行遗留代码
+- 移除 10 个旧路由和 17 个旧服务文件
+- 精简后端从 ~40 个文件到 24 个
+
+### 2. 性能优化
+- SessionManager 使用 `JSON_ARRAY_APPEND` 增量更新
+- 避免全量读写 JSON 字段
+- WebSocket 增量推送（消息、状态变更）
+
+### 3. 错误处理与重试
+- Agent 适配器支持自动重试（指数退避）
+- 统一错误类型 `ApiError`
+- 前端统一错误处理函数 `handleError()`
+
+### 4. 安全性
+- XSS 防护：使用 DOMPurify 清理 Markdown HTML
+- 白名单标签和属性
+- 输入验证和路径安全检查
+
+### 5. 代码质量
+- TaskConsoleView 组件分解（1300 行 → 6 个组件）
+- 提取公共工具函数 `utils/format.ts`
+- 前后端类型统一
+
+### 6. 跨平台支持
+- 自动检测平台（Windows/macOS/Linux）
+- PowerShell 和 bash 双模式支持
+- 脚本自动转换
+
+### 7. 证据包机制
+- 执行时自动提取 git diff 和测试输出
+- B/C 审查基于证据而非纯文本报告
+- `extractEvidence()` 方法解析执行结果
+
+### 8. 任务状态管理
+- 修复新任务误判为"正在执行"的问题
+- `isExecuting` 需要检查是否有 Agent 活动
+- 防止重复启动 `/plan` 和 `/execute`
+
+### 9. 方案拒绝回流
+- 拒绝方案时记录反馈消息
+- 重置状态为 `planning`
+- 自动触发新一轮方案循环
+
+### 10. Agent 配置持久化
+- 创建 `settings` 表存储配置
+- 添加 `unregisterAgent()` 方法
+- 配置变更自动持久化到数据库
+
+## 已知问题和修复（V5）
+
+### 已修复
+1. **Codex/CodeWhale prompt 传递不可靠**：使用 stdin + 平台安全引用传递 prompt
+2. **B/C 并行审查消息丢失**：`SessionManager` 对同一任务的 JSON 读改写操作串行化
+3. **Claude Code 输出解析**：Claude Code JSON 输出中的 `result` 字段会被提取为消息正文
+4. **WebSocket 实时推送**：消息使用增量事件，避免同一条消息再推送完整快照
+5. **任务卡住恢复**：后端重启时自动恢复 `executing` 状态的任务
+6. **方案循环收敛**：支持最小迭代次数，防止过早收敛；支持 JSON 结构化收敛判断
+7. **自增 ID**：任务 ID 从 UUID 改为 MySQL 自增 BIGINT，API/前端全链路使用字符串避免精度丢失
+8. **新任务误判执行中**：修复 `isExecuting` 逻辑，需要检查 Agent 活动
+9. **实时状态不一致**：关键结构更新推送快照，消息和状态使用增量事件
+10. **方案拒绝回流**：拒绝后自动触发新一轮方案循环
+11. **重复启动**：`/plan` 和 `/execute` 检查 `isExecuting` 防止并发
+12. **XSS 漏洞**：使用 DOMPurify 清理 Markdown HTML
+13. **Agent 配置持久化**：配置存储在数据库，启动时加载
+14. **可取消执行**：Agent 适配器保存 child process 句柄，stopTask 可终止进程
+15. **CodeWhale shell 注入**：改用 stdin 传递 prompt 避免命令注入
+16. **优雅关闭**：SIGTERM/SIGINT 处理器正确清理资源
+17. **路径遍历漏洞**：workspace 路由验证所有路径参数
+18. **CORS 安全配置**：从环境变量读取允许的来源
+19. **WebSocket CORS**：WebSocket 服务器使用与 Express 相同的 CORS 配置
+20. **滚动按钮修复**：MessageList 暴露 scrollToTop/scrollToBottom 方法
+21. **V4 遗留清理**：移除 settings.ts 中的 V4 路径引用
+22. **硬编码路径**：提取为环境变量 AI_FACTORY_PROJECT_ROOTS
+23. **AgentConfig 类型统一**：重命名为 TaskAgentConfig 消除歧义
+24. **TaskRow 类型安全**：定义 TaskRow/TaskSummaryRow 接口替代 any
+25. **catch 类型安全**：所有 catch 块使用 unknown + instanceof 检查
+26. **import 一致性**：所有后端 import 使用 .js 扩展名
+27. **人工裁决语义丢失**：A 修复 prompt 现在携带 issue comment，并声明人工裁决优先于 reviewer 原建议
+28. **审查快照竞态**：B/C 使用同一人工指导快照；审查期间新增指导时禁止旧结果收敛
+29. **待验收无法返工**：`awaiting_acceptance` 支持人工指导后保留现场重新执行
+30. **修复轮重复测试/后台进程**：A prompt 禁止修复轮执行构建、测试、后台任务和 shell 管道，验证统一由控制面运行
+31. **验证证据被 reviewer 忽略**：代码审查 prompt 单列控制面权威验证摘要，避免把 A 的“未自行运行”误判成未验证
+32. **格式修复语义漂移**：格式修复不得新增问题或提高严重度，medium/low 和可选建议按固定规则降级
+33. **CodeWhale JSON 引号错误**：初次审查与格式修复都要求转义内部 ASCII 双引号并进行 JSON.parse 语义自检
+
+## 真实 A/B/C 闭环验收（2026-07-15）
+
+- 控制面任务：Task 13；目标仓库：`D:\WorkSpace\github\zay-test-spring-boot`
+- Agent：A=Claude Code + DeepSeek V4 Pro，B=Codex + GPT-5.5，C=CodeWhale + DeepSeek V4 Pro
+- 严格分支：`ai-task/13`，base `1ed7f5b`，最终 commit `1ecf1e3`（`feat: add time zone conversion API`）
+- 交付：`GET /api/v1/time/convert`、DTO、固定安全错误、精确安全放行、文档、JUnit 4.13.2
+- 独立验收：聚焦 profile 81 tests passed；B/C 最终均为零 issue；控制面提交后工作区干净并由人工验收进入 `completed`
+- 完整 `mvn test` 的历史基线例外：未修改的 `Test0003` 有两项异常失败，`Test01#test2` 读取 `System.in` 导致 Surefire 停滞；本任务未通过改旧测试伪造全绿
+- 本次真实流程直接验证了方案循环、严格分支、未跟踪文件证据、人工采纳/拒绝、指导快照、required gate、返工、双 reviewer 收敛、控制面 commit 和人工 complete
+
+## 后续值得迭代
+
+### P1 - 闭环质量
+- [ ] 采纳项可追踪验证：把 issue ID 关联到后续 diff、验证结果和 reviewer 复核结论
+- [ ] Run Detail 增强：按 run/iteration 查看 diff、未跟踪文件和结构化验证输出
+- [ ] Verification Profile 前端编辑器：命令、required、timeout 和项目模板
+- [x] 明确授权测试仓库中的真 A/B/C smoke（Task 13，2026-07-15）
+- [ ] reviewer-only retry：格式或传输失败时只重试失败 reviewer，不让 A 空跑、不重复项目验证
+- [ ] 跨 reviewer 根因合并：用稳定 fingerprint 合并 B/C 重复 issue，一次人工裁决同时保留全部来源与审计记录
+- [ ] 方案收敛遥测：按根因跟踪 open/resolved/reopened，减少已解决意见在完整自包含方案中的重复往返
+- [ ] 基线差分/waiver：区分本次回归、先存失败和交互式阻塞，并保留可审计证据
+- [ ] 结构化路径策略：任务级 allow/deny path gate，不能只依赖 prompt 和 reviewer
+- [ ] Windows Job Object/等价 containment + no-progress heartbeat timeout
+- [x] active invocation spans：按 task/run/iteration 记录来源角色、目标角色、阶段、字符、字节、Token、耗时和状态
+
+### P2 - 操作效率
+- [ ] 失败、等待人工决策和待验收的桌面通知
+- [ ] 任务模板与审批策略（按风险、目录、severity 配置）
+- [ ] 多项目队列和历史成功率/耗时/Token 趋势
+- [ ] 可选 worktree 模式，仅用于同项目并行和高风险自动任务
+
+### P3 - 扩展性
+- [ ] 多实例部署时将进程内租约升级为数据库租约
+- [ ] 国际化支持（确有多语言用户后再引入）
+
+## 测试状态
+
+### 后端测试
+- 测试框架：node:test + tsx
+- 测试数量：190 个
+- 覆盖模块：
+  - Agent 生命周期：重试、任务级停止、完整子进程树终止
+  - Orchestrator：收敛、人工暂停、项目租约、证据与安全命令执行
+  - SessionManager：JSON 解析、状态转换、任务锁和配置继承
+  - 路由：真实验证函数、恢复门禁和路径校验
+  - Git：临时仓库中的基准祖先校验、任务分支和干净回滚
+  - 工作流状态模型：16 个无真实 Agent 副作用的流程用例
+
+### 前端测试
+- 单元测试框架：Vitest + happy-dom
+- 测试数量：60 个
+- 覆盖模块：
+  - format.ts（时间、数字格式化）：8 个
+  - status.ts（状态标签、类型，含 awaiting_acceptance/approved/failed）：9 个
+  - ReviewPanel（审查面板、决策状态、comment 输入）：11 个
+  - TaskTimeline（时间线）：8 个
+  - PlanDiff（方案对比）：9 个
+  - useTaskApi（API composable）：15 个
+- E2E 框架：Playwright
+- 测试文件：`frontend/e2e/v5-task-flow.spec.ts`
+- 测试数量：8 个
+- 覆盖：页面加载、任务创建、状态动作、聊天输入、移动端主从导航、精确删除、设置/健康检查、动态限制与任务监控
+- 数据隔离：专用 `*_e2e` 数据库、专用端口、唯一任务夹具、按任务 ID 清理；共享服务与数据库固定单 worker 串行运行
+
+### Smoke 测试
+- 文件：根目录 Playwright 配置
+- 覆盖：页面加载、API 健康检查、任务 API
+
+## 版本历史
+
+- **V5.6**（当前）— 无损上下文与调用可观测性
+  - A/B/C 单次输入输出字符上限和任务字段上限均由设置页动态配置
+  - 默认采用大容量上限，角色间上下文完整传递；超限明确失败，不做静默截断
+  - reviewer 不设固定 issue/suggestion 条数上限，格式修复不得删除或压缩原始意见
+  - `agent_invocations` 按 task/run/iteration/role 记录字符、字节、Token、耗时、状态与 Prompt 哈希
+  - 运行监控页展示方案/执行轮次、各角色统计、来源到目标的调用明细
+  - 启动恢复会取消遗留 running span，监控写入失败不污染 Agent 主流程
+
+- **V5.5** — 控制面可靠性加固
+  - Agent 子进程树终止、任务级 Adapter 生命周期和取消状态持久化
+  - 原子状态转换、任务/项目运行租约、启动恢复和迁移 fail-closed
+  - 人工审查持久暂停与显式恢复，`deferred` 继续阻断
+  - 基准祖先校验、已提交/未提交/未跟踪证据、结构化验证结果
+  - 全局配置继承、模型配置、显式真实推理探测和只读 reviewer
+  - 隔离浏览器 E2E：专用数据库与端口，7/7 通过
+
+- **V5.4** — 严格分支模式 + 可靠性闭环
+  - 严格分支模式：git-service（execFileSync 防注入）、baseCommit 记录、ai-task/{id} 分支、并发锁、脏状态阻断、commit/rollback API
+  - 状态机完善：新增 approved、awaiting_acceptance、failed 状态；AI 收敛 → awaiting_acceptance → 人工验收 → completed
+  - Agent 配置生命周期：方案审查、A 决策、B/C 执行审查全部接入任务级 Agent 配置覆盖
+  - 审查决策闭环：ReviewPanel 决策状态 + comment 输入 + 采纳/拒绝/稍后/待决策统计
+  - 执行可靠性：A 失败不再进入 B/C 审查、审查失败不算收敛、异常自动落 failed、连续失败中止
+  - Verification Profile：项目级验证矩阵（npm test/pytest/go test/cargo test 自动检测 + 自定义命令）
+  - Run Detail 页面：时间线+卡片展示每轮执行详情
+  - 分拆重试：继续修复 / 回滚后重试 / 干净重试 三种语义
+  - 任务级 Agent 配置 UI：AgentConfigPanel（provider/model/cliPath/enabled 覆盖）
+  - Agent 健康检查 UI：SettingsView CLI 可执行状态、响应时间、显式推理认证、系统统计
+  - 前端 API 层统一：commitTask/rollbackTask/reviewDecision/getTaskRuns 收入 useTaskApi
+  - 前端 E2E：初始 12 个共享数据用例（已在 V5.5 替换）
+  - 测试：后端与前端单元测试
+  - Lint：0 errors
+
+- **V5.3** — 功能完善与测试加固
+  - P0 修复：query 类型错误、isExecuting 误判
+  - P1 修复：Agent 配置从 DB 加载、证据包增强、进程隔离
+  - 新功能：task_runs 运行实例、review-decision API、任务导出/导入、任务搜索、Agent 配置 UI
+  - 组件：ReviewPanel、TaskTimeline、PlanDiff、TokenCostTrend
+  - 测试：后端 151 个、前端 58 个
+
+- **V5.2** — 代码质量与安全加固
+- **V5.1** — 生产就绪改进
+- **V5.0** — 多模型协作开发平台
+- **V1-V4** — 历史版本：see [docs/V1-V4-VERSIONS.md](docs/V1-V4-VERSIONS.md)
+
+## 当前质量基线
+
+| 指标 | 值 |
+|------|----|
+| 后端测试 | 190 passed |
+| 前端测试 | 60 passed |
+| 后端 build | ✅ 通过 |
+| 前端 build | ✅ 通过 |
+| Lint errors | 0 |
+| E2E (isolated) | 8/8 passed |
+| 任务状态数 | 9（planning → plan_ready → approved → executing → reviewing → awaiting_acceptance → completed / failed / cancelled） |
+| 数据库表 | 6（tasks, task_logs, task_runs, settings, verification_profiles, agent_invocations） |
+| API V1 端点 | 33（另有 `/api/health`） |

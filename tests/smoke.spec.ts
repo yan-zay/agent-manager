@@ -3,17 +3,11 @@ import { test, expect } from '@playwright/test';
 const BASE_URL = 'http://localhost:5173';
 
 const PAGES = [
-  { path: '/', name: 'Dashboard' },
-  { path: '/dispatcher', name: 'Dispatcher' },
-  { path: '/dispatcher/runs', name: 'Dispatcher Runs' },
-  { path: '/issues', name: 'Issues' },
-  { path: '/workers', name: 'Workers' },
-  { path: '/alerts', name: 'Alerts' },
-  { path: '/settings/dispatcher', name: 'Dispatcher Settings' },
-  { path: '/preflight', name: 'Preflight' },
+  { path: '/', name: 'Task Console' },
+  { path: '/settings', name: 'Settings' },
 ];
 
-test.describe('V4 Smoke Tests', () => {
+test.describe('V5 Smoke Tests', () => {
   for (const pg of PAGES) {
     test(`${pg.name} (${pg.path}) loads without error`, async ({ page: p }) => {
       const errors: string[] = [];
@@ -32,4 +26,19 @@ test.describe('V4 Smoke Tests', () => {
       expect(body.length).toBeGreaterThan(100);
     });
   }
+
+  test('API health check works', async ({ request }) => {
+    const response = await request.get('http://localhost:3001/api/health');
+    expect(response.status()).toBe(200);
+    const data = await response.json();
+    expect(data.success).toBe(true);
+    expect(data.data.status).toBe('ok');
+  });
+
+  test('Tasks API works', async ({ request }) => {
+    const response = await request.get('http://localhost:3001/api/v1/tasks');
+    expect(response.status()).toBe(200);
+    const data = await response.json();
+    expect(data.success).toBe(true);
+  });
 });

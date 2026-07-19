@@ -1,97 +1,155 @@
-import express, { Request, Response, NextFunction } from 'express';
-import cors from 'cors';
-import { createServer } from 'http';
-import { loadConfig } from './config';
-import { initDb, queryOne } from './db';
-import { success, error } from './utils/result';
-import { HttpError, getErrorStatus, getErrorMessage } from './utils/http';
-import { setupWebSocket } from './ws';
-import { dashboardRouter } from './routes/dashboard';
-import { issuesRouter } from './routes/issues';
-import { workersRouter } from './routes/workers';
-import { logsRouter } from './routes/logs';
-import { projectsRouter } from './routes/projects';
-import { requirementsRouter } from './routes/requirements';
-import { settingsRouter } from './routes/settings';
-import { dispatcherRouter } from './routes/dispatcher';
-import { projectConfigRouter } from './routes/project-config';
-import { alertsRouter } from './routes/alerts';
-import { preflightRouter } from './routes/preflight';
+import express, { Request, Response, NextFunction } from 'express'
+import cors from 'cors'
+import { createServer } from 'http'
+import { loadConfig } from './config'
+import { initDb, queryOne, closeDb } from './db'
+import { runMigrations } from './migrate'
+import { success, error } from './utils/result'
+import { getErrorStatus, getSafeErrorMessage } from './utils/http'
+import { setupWebSocket } from './ws'
+import { settingsRouter, loadAgentConfig } from './routes/settings'
+import tasksRouter from './routes/tasks'
+import workspaceRouter from './routes/workspace'
+import { orchestrator } from './services/session/agent-orchestrator'
+import { registerBuiltinProviders, createAdapter } from './services/agent/provider-registry'
+import { recoverInterruptedTasks } from './services/session/startup-recovery'
+import { loadContentLimits, MAX_CONTENT_LIMIT } from './services/content-limit-service'
 
 async function main() {
-  const config = loadConfig();
-  initDb(config.mysql);
+  const config = loadConfig()
+  initDb(config.mysql)
 
-  const app = express();
-  const httpServer = createServer(app);
+  // 数据结构不完整时继续启动会产生不可恢复的半写入，迁移失败必须终止。
+  await runMigrations()
 
-  app.use(cors({ origin: true }));
-  app.use(express.json());
+  // Prompt and task-field ceilings are runtime settings and must be available before any Agent call.
+  await loadContentLimits()
+
+  // 恢复真正中断的运行；合法的 reviewing + paused 人工检查点会保留。
+  await recoverInterruptedTasks()
+
+  // 注册内置 Provider
+  registerBuiltinProviders()
+
+  // 注册 Agent 适配器（从数据库加载配置）
+  const agentConfigs = await loadAgentConfig()
+  for (const agentCfg of agentConfigs) {
+    if (!agentCfg.enabled) {
+      console.log(`[Startup] Agent ${agentCfg.role} (${agentCfg.name}) is disabled, skipping`)
+      continue
+    }
+
+    const adapter = createAdapter(
+      agentCfg.provider,
+      agentCfg.role as 'A' | 'B' | 'C',
+      agentCfg.cliPath,
+      agentCfg.model
+    )
+    if (!adapter) {
+      console.warn(`[Startup] Unknown provider: ${agentCfg.provider} for agent ${agentCfg.role}`)
+      continue
+    }
+
+    if (adapter) {
+      orchestrator.registerAgent(adapter)
+      console.log(
+        `[Startup] Registered agent ${agentCfg.role} (${agentCfg.name}) with ${agentCfg.provider}`
+      )
+    }
+  }
+
+  const app = express()
+  const httpServer = createServer(app)
+
+  // CORS 配置：从环境变量读取允许的来源，默认允许本地开发端口
+  app.use(
+    cors({
+      origin: config.corsOrigin,
+      credentials: true,
+    })
+  )
+  // A create request can contain two independently configured long text fields. Reserve enough
+  // transport space for both at the maximum setting, including worst-case JSON escaping.
+  app.use(express.json({ limit: MAX_CONTENT_LIMIT * 16 }))
 
   // WebSocket
-  const io = setupWebSocket(httpServer);
+  const io = setupWebSocket(httpServer, config.corsOrigin)
 
-  // API routes
-  app.use('/api/v1/dashboard', dashboardRouter);
-  app.use('/api/v1/issues', issuesRouter);
-  app.use('/api/v1/workers', workersRouter);
-  app.use('/api/v1/logs', logsRouter);
-  // NOTE: projectConfigRouter must be mounted first — its /:projectId/config
-  // routes must match before projectsRouter's /:projectId catch-all.
-  app.use('/api/v1/projects', projectConfigRouter);
-  app.use('/api/v1/projects', projectsRouter);
-  app.use('/api/v1/requirements', requirementsRouter);
-  app.use('/api/v1/settings', settingsRouter);
-  app.use('/api/v1/dispatcher', dispatcherRouter);
-  app.use('/api/v1/alerts', alertsRouter);
-  app.use('/api/v1/preflight', preflightRouter);
-
-  // Unified error handler — returns JSON envelope instead of Express default HTML
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    const status = getErrorStatus(err);
-    const message = getErrorMessage(err);
-    res.status(status).json(error(message));
-  });
+  // API routes (V5)
+  app.use('/api/v1/settings', settingsRouter)
+  app.use('/api/v1/tasks', tasksRouter)
+  app.use('/api/v1/workspace', workspaceRouter)
 
   // Health check
   app.get('/api/health', async (_req, res) => {
     try {
-      const dbOk = await queryOne<{ ok: number }>('SELECT 1 AS ok');
-      res.json(success({
-        status: 'ok',
-        database: dbOk ? 'connected' : 'error',
-        projects: config.projects.map(p => p.project_id),
-      }));
-    } catch (err) {
-      res.status(500).json(error('Database connection failed'));
+      const dbOk = await queryOne<{ ok: number }>('SELECT 1 AS ok')
+      res.json(
+        success({
+          status: 'ok',
+          database: dbOk ? 'connected' : 'error',
+          projects: config.projects.map(p => p.project_id),
+        })
+      )
+    } catch {
+      res.status(500).json(error('Database connection failed'))
     }
-  });
+  })
 
-  // Auto-start dispatcher if configured
-  const autoStart = process.env.AI_FACTORY_MANAGER_DISPATCHER_AUTO_START === 'true';
-  if (autoStart) {
-    const { startDispatcher } = await import('./services/dispatcher/dispatcher-service');
-    const intervalSeconds = parseInt(process.env.AI_FACTORY_MANAGER_DISPATCHER_INTERVAL_SECONDS || '30', 10);
-    const dryRun = process.env.AI_FACTORY_MANAGER_DISPATCHER_DRY_RUN === 'true';
-    const defaultProject = config.projects[0];
-    if (defaultProject) {
-      startDispatcher({
-        projectId: defaultProject.project_id,
-        intervalSeconds,
-        dryRun,
-        autoStart: true,
-        maxDevWorkers: defaultProject.max_dev_workers || 1,
-        maxReviewWorkers: defaultProject.max_review_workers || 1,
-      }).catch(err => console.error('Auto-start dispatcher failed:', err));
-    }
-  }
+  app.use((_req, res) => {
+    res.status(404).json(error('Route not found'))
+  })
+
+  // Unified error handler — returns JSON instead of Express default HTML.
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const status = getErrorStatus(err)
+    res.status(status).json(error(getSafeErrorMessage(err, 'Request failed')))
+  })
 
   httpServer.listen(config.port, config.host, () => {
-    console.log(`AI-Factory Manager listening on http://${config.host}:${config.port}`);
-  });
+    console.log(`AI-Factory Manager listening on http://${config.host}:${config.port}`)
+  })
+
+  // 优雅关闭
+  let shuttingDown = false
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.log(`\n[Shutdown] Received ${signal}, shutting down gracefully...`)
+
+    // 1. 停止所有全局/任务级 Agent 和验证进程
+    try {
+      await orchestrator.stop()
+      console.log('[Shutdown] Stopped Agent and verification processes')
+    } catch (err) {
+      console.warn('[Shutdown] Error stopping agents:', err)
+    }
+
+    // 2. 关闭 WebSocket 和 HTTP 服务器
+    await new Promise<void>(resolve => {
+      io.close(() => {
+        console.log('[Shutdown] WebSocket and HTTP servers closed')
+        resolve()
+      })
+    })
+
+    // 3. 关闭数据库连接池
+    try {
+      await closeDb()
+      console.log('[Shutdown] Database pool closed')
+    } catch (err) {
+      console.warn('[Shutdown] Error closing database:', err)
+    }
+
+    console.log('[Shutdown] Complete')
+    process.exit(0)
+  }
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'))
+  process.on('SIGINT', () => shutdown('SIGINT'))
 }
 
-main().catch((err) => {
-  console.error('Failed to start AI-Factory Manager:', err);
-  process.exit(1);
-});
+main().catch(err => {
+  console.error('Failed to start AI-Factory Manager:', err)
+  process.exit(1)
+})
