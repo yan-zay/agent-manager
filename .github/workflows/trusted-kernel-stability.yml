@@ -1,0 +1,161 @@
+name: Trusted Kernel Stability 30x
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: trusted-kernel-stability-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full-ci:
+    name: Full CI ${{ matrix.run }} / 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - 1
+          - 2
+          - 3
+          - 4
+          - 5
+          - 6
+          - 7
+          - 8
+          - 9
+          - 10
+          - 11
+          - 12
+          - 13
+          - 14
+          - 15
+          - 16
+          - 17
+          - 18
+          - 19
+          - 20
+          - 21
+          - 22
+          - 23
+          - 24
+          - 25
+          - 26
+          - 27
+          - 28
+          - 29
+          - 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root-test-password
+          MYSQL_DATABASE: ai_factory_manager
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -uroot -proot-test-password"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      CI: 'true'
+      AI_FACTORY_MYSQL_HOST: 127.0.0.1
+      AI_FACTORY_MYSQL_PORT: 3306
+      AI_FACTORY_MYSQL_DATABASE: ai_factory_manager
+      AI_FACTORY_MYSQL_USER: root
+      AI_FACTORY_MYSQL_PASSWORD: root-test-password
+      AI_FACTORY_E2E_MYSQL_DATABASE: ai_factory_manager_e2e
+      AI_FACTORY_INTEGRATION_MYSQL_DATABASE: ai_factory_manager_trusted_kernel
+      AI_FACTORY_ROOT: ${{ github.workspace }}
+      AI_FACTORY_PROJECT_ROOTS: ${{ github.workspace }}
+      AI_FACTORY_DEFAULT_PROJECT_ID: agent-manager
+      AI_FACTORY_CONTROL_TOKEN: ci-local-control-token-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+            frontend/package-lock.json
+      - run: cp control-plane/configs/projects.example.yml control-plane/configs/projects.yml
+      - run: npm ci
+      - run: npm --prefix backend ci
+      - run: npm --prefix frontend ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run ci:full
+
+  windows-containment:
+    name: Windows CI ${{ matrix.run }} / 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - 1
+          - 2
+          - 3
+          - 4
+          - 5
+          - 6
+          - 7
+          - 8
+          - 9
+          - 10
+          - 11
+          - 12
+          - 13
+          - 14
+          - 15
+          - 16
+          - 17
+          - 18
+          - 19
+          - 20
+          - 21
+          - 22
+          - 23
+          - 24
+          - 25
+          - 26
+          - 27
+          - 28
+          - 29
+          - 30
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+            frontend/package-lock.json
+      - run: npm ci
+      - run: npm --prefix backend ci
+      - run: npm --prefix frontend ci
+      - run: npm audit --audit-level=high
+      - run: npm --prefix backend audit --audit-level=high
+      - run: npm --prefix frontend audit --audit-level=high
+      - run: npm run lint
+      - run: npm run test
+      - run: npm run test:trusted-kernel
+      - run: npm run build
+      - run: npm run test:windows-chaos
+      - name: Upload Windows containment evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-containment-chaos-${{ matrix.run }}
+          path: test-results/windows-containment-chaos.json
+          if-no-files-found: error
+          retention-days: 30

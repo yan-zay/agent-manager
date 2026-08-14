@@ -1,0 +1,21 @@
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${AI_FACTORY_MYSQL_DATABASE:-ai_factory_manager}
+      MYSQL_USER: ${AI_FACTORY_MYSQL_USER:-ai_factory}
+      MYSQL_PASSWORD: ${AI_FACTORY_MYSQL_PASSWORD:-change-me}
+      MYSQL_ROOT_PASSWORD: ${AI_FACTORY_MYSQL_ROOT_PASSWORD:-change-root-me}
+    ports:
+      - "${AI_FACTORY_MYSQL_PORT:-3306}:3306"
+    volumes:
+      - ai_factory_mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${AI_FACTORY_MYSQL_ROOT_PASSWORD:-change-root-me}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  ai_factory_mysql:

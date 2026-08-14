@@ -49,10 +49,11 @@ export default defineConfig({
       timeout: 60_000,
     },
     {
-      command: `npm run dev -- --port ${frontendPort} --strictPort`,
+      command: 'npm run dev -- --strictPort',
       cwd: '.',
       env: {
         VITE_BACKEND_URL: backendUrl,
+        AI_FACTORY_FRONTEND_PORT: String(frontendPort),
       },
       url: frontendUrl,
       reuseExistingServer: false,

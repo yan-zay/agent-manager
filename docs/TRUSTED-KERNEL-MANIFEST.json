@@ -1,0 +1,68 @@
+{
+  "format": "ai-factory-trusted-kernel-manifest-v1",
+  "updatedAt": "2026-08-14",
+  "policyCoverage": {
+    "thresholds": {
+      "lines": 90,
+      "branches": 90,
+      "functions": 90
+    },
+    "sources": [
+      "backend/src/security/local-control.ts",
+      "backend/src/security/control-handshake.ts",
+      "backend/src/services/task-state-machine.ts",
+      "backend/src/services/verification-gate.ts",
+      "backend/src/services/acceptance-gate.ts",
+      "backend/src/services/evidence-bundle-service.ts",
+      "backend/src/services/workspace-snapshot-service.ts",
+      "backend/src/services/execution-policy-service.ts",
+      "backend/src/services/resource-governor.ts",
+      "backend/src/services/task-resource-budget-policy.ts"
+    ]
+  },
+  "databaseBoundaries": {
+    "sources": [
+      "backend/src/services/durable-run-lease-service.ts",
+      "backend/src/services/task-resource-budget-service.ts",
+      "backend/src/services/session/session-manager.ts",
+      "backend/src/services/session/startup-recovery.ts"
+    ],
+    "faultTests": [
+      "backend/src/services/durable-run-lease-service.test.ts",
+      "backend/src/services/task-resource-budget-service.test.ts",
+      "backend/src/services/session/session-manager.test.ts",
+      "backend/src/services/session/startup-recovery.test.ts"
+    ],
+    "realIntegration": "backend/src/integration/trusted-kernel.integration.ts"
+  },
+  "operatingSystemBoundaries": {
+    "sources": [
+      "backend/src/services/process-supervisor.ts",
+      "backend/src/services/windows-native-boundaries.ts",
+      "backend/src/services/temp-prompt-files.ts",
+      "backend/src/services/workspace-capture-service.ts",
+      "backend/src/services/shutdown-sequence.ts"
+    ],
+    "tests": [
+      "backend/src/services/process-supervisor.test.ts",
+      "backend/src/services/temp-prompt-files.test.ts",
+      "backend/src/services/workspace-capture-service.test.ts"
+    ],
+    "windowsChaos": "backend/src/services/process-supervisor.windows-chaos.ts",
+    "windowsChaosRequiredAssertions": [
+      "zero orphan descendants",
+      "zero writes after stop",
+      "zero retry restarts after stop",
+      "graceful and hard service shutdown",
+      "p95 <= 5000ms",
+      "p99 <= 10000ms",
+      "bounded 20-start concurrency"
+    ]
+  },
+  "composedGates": [
+    "backend/src/integration/trusted-kernel.integration.ts",
+    "frontend/e2e/v5-task-flow.spec.ts",
+    ".github/workflows/ci.yml",
+    ".github/workflows/trusted-kernel-stability.yml"
+  ]
+}

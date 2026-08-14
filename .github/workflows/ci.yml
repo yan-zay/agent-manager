@@ -1,0 +1,138 @@
+name: CI
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root-test-password
+          MYSQL_DATABASE: ai_factory_manager
+          MYSQL_USER: ai_factory
+          MYSQL_PASSWORD: test-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -uroot -proot-test-password"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      AI_FACTORY_MYSQL_HOST: 127.0.0.1
+      AI_FACTORY_MYSQL_PORT: 3306
+      AI_FACTORY_MYSQL_DATABASE: ai_factory_manager
+      AI_FACTORY_MYSQL_USER: root
+      AI_FACTORY_MYSQL_PASSWORD: root-test-password
+      AI_FACTORY_E2E_MYSQL_DATABASE: ai_factory_manager_e2e
+      AI_FACTORY_INTEGRATION_MYSQL_DATABASE: ai_factory_manager_trusted_kernel
+      AI_FACTORY_ROOT: ${{ github.workspace }}
+      AI_FACTORY_PROJECT_ROOTS: ${{ github.workspace }}
+      AI_FACTORY_DEFAULT_PROJECT_ID: agent-manager
+      AI_FACTORY_CONTROL_TOKEN: ci-local-control-token-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+            frontend/package-lock.json
+      - run: cp control-plane/configs/projects.example.yml control-plane/configs/projects.yml
+      - run: npm ci
+      - run: npm --prefix backend ci
+      - run: npm --prefix frontend ci
+      - name: Dependency audit
+        run: |
+          npm audit --audit-level=high
+          npm --prefix backend audit --audit-level=high
+          npm --prefix frontend audit --audit-level=high
+      - run: npm run lint
+      - run: npm run test
+      - run: npm run test:trusted-kernel
+      - run: npm run build
+      - run: npm --prefix backend run test:integration
+      - name: N-2 schema upgrade and rollback gate
+        run: npm --prefix backend run test:n-minus-two
+      - name: 10k-message / 100MiB task-summary performance gate
+        run: npm --prefix backend run benchmark:task-summary
+      - name: Production artifact smoke
+        shell: bash
+        env:
+          AI_FACTORY_MANAGER_PORT: 3201
+        run: |
+          npm --prefix backend start > backend-smoke.log 2>&1 &
+          backend_pid=$!
+          python3 -m http.server 4173 --directory frontend/dist > frontend-smoke.log 2>&1 &
+          frontend_pid=$!
+          trap 'kill "$backend_pid" "$frontend_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            curl --fail --silent http://localhost:3201/api/health && break
+            if [ "$attempt" -eq 30 ]; then
+              cat backend-smoke.log
+              exit 1
+            fi
+            sleep 1
+          done
+          curl --fail --silent http://localhost:4173/ > /dev/null
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - name: Upload Playwright evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-evidence
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows-build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+            frontend/package-lock.json
+      - run: npm ci
+      - run: npm --prefix backend ci
+      - run: npm --prefix frontend ci
+      - run: npm audit --audit-level=high
+      - run: npm --prefix backend audit --audit-level=high
+      - run: npm --prefix frontend audit --audit-level=high
+      - run: npm run lint
+      - run: npm run test
+      - run: npm run test:trusted-kernel
+      - run: npm run build
+      - name: Windows native containment chaos (100 iterations)
+        run: npm run test:windows-chaos
+      - name: Upload Windows containment evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-containment-chaos
+          path: test-results/windows-containment-chaos.json
+          if-no-files-found: error
+          retention-days: 14
