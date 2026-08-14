@@ -4,7 +4,7 @@ import { logRuntimeError, logRuntimeWarning } from './runtime-log.js'
 
 describe('runtime log boundary', () => {
   it('does not write an Agent prompt or stderr while retaining full invocation correlation', () => {
-    const secret = 'provider-token-agent-secret-123456'
+    const secret = 'token=agent-secret-123456'
     const prompt = 'implement the private payroll prompt'
     const lines: string[] = []
 

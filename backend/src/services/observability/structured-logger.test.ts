@@ -4,7 +4,7 @@ import { buildStructuredLog, writeStructuredLog } from './structured-logger.js'
 
 describe('secret-safe structured logger', () => {
   it('keeps all correlation ids while dropping prompt and secret fields', () => {
-    const secret = 'provider-token-do-not-log-this'
+    const secret = 'token=do-not-log-this'
     const entry = buildStructuredLog(
       {
         level: 'error',

@@ -474,7 +474,7 @@ describe('BaseAgentAdapter', () => {
       const directory = mkdtempSync(join(tmpdir(), 'agent-safe-log-'))
       const script = join(directory, 'failure.cjs')
       const prompt = 'private payroll implementation prompt'
-      const secret = 'provider-token-process-secret-123456'
+      const secret = 'token=process-secret-123456'
       writeFileSync(
         script,
         `console.error(${JSON.stringify(`${prompt}; token=${secret}`)}); process.exit(2);\n`
@@ -496,7 +496,7 @@ describe('BaseAgentAdapter', () => {
         })
         assert.equal(result.success, false)
         // The task-visible result remains actionable; only the stdout/stderr log boundary redacts.
-        assert.match(result.error || '', /provider-token-process-secret/)
+        assert.match(result.error || '', /token=process-secret/)
         const serialized = lines.join('\n')
         assert.equal(serialized.includes(prompt), false)
         assert.equal(serialized.includes(secret), false)
