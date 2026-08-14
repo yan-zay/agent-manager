@@ -5,13 +5,15 @@ CREATE TABLE IF NOT EXISTS tasks (
   description LONGTEXT,
   requirement LONGTEXT NOT NULL,
   status ENUM('planning', 'plan_ready', 'approved', 'executing', 'reviewing', 'awaiting_acceptance', 'completed', 'failed', 'cancelled') NOT NULL DEFAULT 'planning',
-  auto_execute BOOLEAN NOT NULL DEFAULT FALSE,
+  auto_execute BOOLEAN NOT NULL DEFAULT FALSE COMMENT '无人值守执行：跳过方案人工批准并持续执行到待验收、失败或取消',
   ultracode BOOLEAN NOT NULL DEFAULT FALSE,
   workflow BOOLEAN NOT NULL DEFAULT FALSE,
   project_name VARCHAR(255),
   project_path VARCHAR(500),
   branch VARCHAR(100) DEFAULT 'main',
   base_commit VARCHAR(40) DEFAULT NULL COMMENT '执行前基准 commit SHA（用于回滚和 diff 计算）',
+  path_policy JSON DEFAULT NULL COMMENT '{"allow":[],"deny":[]}，任务级变更路径门禁',
+  verification_waiver JSON DEFAULT NULL COMMENT '无可用验证命令时的人工显式豁免及理由',
 
   -- 聊天群式交互消息
   messages JSON NOT NULL,
