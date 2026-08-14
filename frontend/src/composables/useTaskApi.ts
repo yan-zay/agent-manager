@@ -5,7 +5,19 @@
  */
 
 import { ref, computed } from 'vue'
-import type { TaskSession, CreateTaskRequest } from '../types/task.js'
+import { controlFetch } from '../services/control-session.js'
+import type {
+  TaskSession,
+  CreateTaskRequest,
+  TaskMonitoring,
+  TaskRunRecord,
+  VerificationBaselineRecord,
+  VerificationWaiver,
+  VerificationCommand,
+  VerificationProfile,
+  TaskTemplateRecord,
+  RiskPolicyDecision
+} from '../types/task.js'
 
 const API_BASE = '/api/v1/tasks'
 
@@ -50,12 +62,7 @@ export function useTaskApi() {
     error.value = null
 
     try {
-      const response = await fetch(url, {
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        ...options,
-      })
+      const response = await controlFetch(url, options)
 
       // 处理 HTTP 错误状态
       if (!response.ok) {
@@ -157,7 +164,7 @@ export function useTaskApi() {
   async function createTask(data: CreateTaskRequest): Promise<TaskSession> {
     return request<TaskSession>(API_BASE, {
       method: 'POST',
-      body: JSON.stringify(data),
+      body: JSON.stringify(data)
     })
   }
 
@@ -166,7 +173,7 @@ export function useTaskApi() {
    */
   async function deleteTask(taskId: string): Promise<void> {
     await request(`${API_BASE}/${taskId}`, {
-      method: 'DELETE',
+      method: 'DELETE'
     })
   }
 
@@ -175,7 +182,7 @@ export function useTaskApi() {
    */
   async function generatePlan(taskId: string): Promise<void> {
     await request(`${API_BASE}/${taskId}/plan`, {
-      method: 'POST',
+      method: 'POST'
     })
   }
 
@@ -184,7 +191,7 @@ export function useTaskApi() {
    */
   async function stopTask(taskId: string): Promise<void> {
     await request(`${API_BASE}/${taskId}/stop`, {
-      method: 'POST',
+      method: 'POST'
     })
   }
 
@@ -196,8 +203,8 @@ export function useTaskApi() {
       method: 'POST',
       body: JSON.stringify({
         approved,
-        feedback,
-      }),
+        feedback
+      })
     })
   }
 
@@ -207,7 +214,7 @@ export function useTaskApi() {
   async function startExecution(taskId: string, retryMode?: string): Promise<void> {
     await request(`${API_BASE}/${taskId}/execute`, {
       method: 'POST',
-      body: JSON.stringify(retryMode ? { retryMode } : {}),
+      body: JSON.stringify(retryMode ? { retryMode } : {})
     })
   }
 
@@ -217,7 +224,7 @@ export function useTaskApi() {
   async function addExecutionGuidance(taskId: string, guidance: string): Promise<void> {
     await request(`${API_BASE}/${taskId}/guidance`, {
       method: 'POST',
-      body: JSON.stringify({ guidance }),
+      body: JSON.stringify({ guidance })
     })
   }
 
@@ -227,7 +234,7 @@ export function useTaskApi() {
   async function chatWithA(taskId: string, message: string): Promise<void> {
     await request(`${API_BASE}/${taskId}/chat`, {
       method: 'POST',
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message })
     })
   }
 
@@ -236,7 +243,7 @@ export function useTaskApi() {
    */
   async function completeTask(taskId: string): Promise<void> {
     await request(`${API_BASE}/${taskId}/complete`, {
-      method: 'POST',
+      method: 'POST'
     })
   }
 
@@ -266,6 +273,38 @@ export function useTaskApi() {
     return request(`/api/v1/workspace/branches?path=${encodeURIComponent(projectPath)}`)
   }
 
+  async function listTaskTemplates(): Promise<TaskTemplateRecord[]> {
+    return request('/api/v1/governance/task-templates')
+  }
+
+  async function assessTaskRisk(input: {
+    projectPath: string
+    pathPolicy: { allow: string[]; deny: string[] }
+    riskContext: { expectedPaths: string[]; expectedChangedFiles: number; expectedChangedBytes: number }
+    hasVerificationWaiver: boolean
+    requestedDirectExecution: boolean
+  }): Promise<RiskPolicyDecision> {
+    return request('/api/v1/governance/risk-assessment', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  async function getVerificationProfile(projectPath: string): Promise<VerificationProfile | null> {
+    return request(`/api/v1/workspace/verification?path=${encodeURIComponent(projectPath)}`)
+  }
+
+  async function saveVerificationProfile(
+    projectPath: string,
+    name: string,
+    commands: VerificationCommand[]
+  ): Promise<VerificationProfile> {
+    return request('/api/v1/workspace/verification', {
+      method: 'PUT',
+      body: JSON.stringify({ projectPath, name, commands })
+    })
+  }
+
   /**
    * 更新任务级 Agent 配置
    */
@@ -277,37 +316,46 @@ export function useTaskApi() {
       provider?: string
       cliPath?: string
       model?: string
+      reasoningEffort?: string
+      serviceTier?: string
       enabled?: boolean
       inheritGlobal?: boolean
     }>
   ): Promise<void> {
     await request(`/api/v1/tasks/${taskId}/agent-config`, {
       method: 'PUT',
-      body: JSON.stringify(configs),
+      body: JSON.stringify(configs)
     })
   }
 
   /**
    * 获取任务的运行实例列表
    */
-  async function getTaskRuns(taskId: string): Promise<
-    Array<{
-      id: string
-      taskId: string
-      runType: string
-      status: string
-      agentRole: string
-      result?: unknown
-      errorMessage?: string
-      startedAt: string
-      completedAt?: string
-    }>
-  > {
+  async function getTaskRuns(taskId: string): Promise<TaskRunRecord[]> {
     return request(`/api/v1/tasks/${taskId}/runs`)
   }
 
-  async function getTaskMonitoring(taskId: string): Promise<unknown> {
+  async function getTaskMonitoring(taskId: string): Promise<TaskMonitoring> {
     return request(`/api/v1/tasks/${taskId}/monitoring`)
+  }
+
+  async function getVerificationBaselines(taskId: string): Promise<VerificationBaselineRecord[]> {
+    return request(`${API_BASE}/${taskId}/verification-baselines`)
+  }
+
+  async function saveVerificationWaiver(
+    taskId: string,
+    reason: string,
+    expiresAt: string
+  ): Promise<VerificationWaiver> {
+    return request(`${API_BASE}/${taskId}/verification-waiver`, {
+      method: 'PUT',
+      body: JSON.stringify({ reason, expiresAt })
+    })
+  }
+
+  async function revokeVerificationWaiver(taskId: string): Promise<void> {
+    await request(`${API_BASE}/${taskId}/verification-waiver`, { method: 'DELETE' })
   }
 
   /**
@@ -322,7 +370,7 @@ export function useTaskApi() {
   ): Promise<void> {
     await request(`/api/v1/tasks/${taskId}/review-decision`, {
       method: 'POST',
-      body: JSON.stringify({ reviewIndex, issueIndex, decision, comment }),
+      body: JSON.stringify({ reviewIndex, issueIndex, decision, comment })
     })
   }
 
@@ -335,7 +383,7 @@ export function useTaskApi() {
   ): Promise<{ success: boolean; currentBranch: string; headCommit: string }> {
     return request(`/api/v1/tasks/${taskId}/commit`, {
       method: 'POST',
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message })
     })
   }
 
@@ -347,7 +395,14 @@ export function useTaskApi() {
   ): Promise<{ success: boolean; currentBranch: string; headCommit: string }> {
     return request(`/api/v1/tasks/${taskId}/rollback`, {
       method: 'POST',
-      body: JSON.stringify({ confirm: true }),
+      body: JSON.stringify({ confirm: true })
+    })
+  }
+
+  async function cleanupTaskWorktree(taskId: string, force = false): Promise<void> {
+    await request(`${API_BASE}/${taskId}/worktree/cleanup`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true, force })
     })
   }
 
@@ -367,11 +422,19 @@ export function useTaskApi() {
     chatWithA,
     getProjects,
     getBranches,
+    listTaskTemplates,
+    assessTaskRisk,
+    getVerificationProfile,
+    saveVerificationProfile,
     updateTaskAgentConfig,
     getTaskRuns,
     getTaskMonitoring,
+    getVerificationBaselines,
+    saveVerificationWaiver,
+    revokeVerificationWaiver,
     reviewDecision,
     commitTask,
     rollbackTask,
+    cleanupTaskWorktree
   }
 }

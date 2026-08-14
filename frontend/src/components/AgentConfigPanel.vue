@@ -26,7 +26,11 @@
           </span>
           <div class="config-switches">
             <span>继承全局</span>
-            <el-switch v-model="cfg.inheritGlobal" size="small" />
+            <el-switch
+              v-model="cfg.inheritGlobal"
+              size="small"
+              @change="handleInheritanceChange(cfg, $event)"
+            />
             <span>启用</span>
             <el-switch v-model="cfg.enabled" size="small" />
           </div>
@@ -73,6 +77,38 @@
               placeholder="模型名称（可选）"
             />
           </div>
+          <div v-if="cfg.provider === 'codex'" class="config-field">
+            <label>推理强度</label>
+            <el-select
+              v-model="cfg.reasoningEffort"
+              :disabled="cfg.inheritGlobal"
+              size="small"
+              placeholder="选择推理强度"
+              style="width: 100%"
+            >
+              <el-option label="低（low）" value="low" />
+              <el-option label="中（medium）" value="medium" />
+              <el-option label="高（high）" value="high" />
+              <el-option label="极高（xhigh）" value="xhigh" />
+              <el-option label="最大（max）" value="max" />
+              <el-option label="Ultra（ultra）" value="ultra" />
+            </el-select>
+          </div>
+          <div v-if="cfg.provider === 'codex'" class="config-field">
+            <label>速度</label>
+            <el-select
+              v-model="cfg.serviceTier"
+              :disabled="cfg.inheritGlobal"
+              size="small"
+              placeholder="选择服务等级"
+              style="width: 100%"
+            >
+              <el-option label="标准（default）" value="default" />
+              <el-option label="快速（fast）" value="fast" />
+              <el-option label="快速兼容别名（priority）" value="priority" />
+              <el-option label="弹性（flex）" value="flex" />
+            </el-select>
+          </div>
         </div>
       </div>
     </div>
@@ -99,6 +135,8 @@ interface AgentConfigEntry {
   provider: string
   cliPath?: string
   model?: string
+  reasoningEffort?: string
+  serviceTier?: string
   enabled: boolean
   inheritGlobal?: boolean
 }
@@ -116,8 +154,22 @@ const expanded = ref(false)
 function normalizeConfig(configs: AgentConfigEntry[]): AgentConfigEntry[] {
   return configs.map(config => ({
     ...config,
-    inheritGlobal: config.inheritGlobal !== false,
+    inheritGlobal: config.inheritGlobal !== false
   }))
+}
+
+function clearAgentOverrides(config: AgentConfigEntry): void {
+  delete config.cliPath
+  delete config.model
+  delete config.reasoningEffort
+  delete config.serviceTier
+}
+
+function handleInheritanceChange(
+  config: AgentConfigEntry,
+  inheritGlobal: boolean | string | number
+): void {
+  if (inheritGlobal === true) clearAgentOverrides(config)
 }
 
 // 本地可编辑副本
@@ -143,7 +195,12 @@ async function saveConfig() {
   saving.value = true
   saved.value = false
   try {
-    await updateTaskAgentConfig(props.taskId, [...localConfig])
+    const configs = localConfig.map(config => {
+      const payload = { ...config }
+      if (payload.inheritGlobal === true) clearAgentOverrides(payload)
+      return payload
+    })
+    await updateTaskAgentConfig(props.taskId, configs)
     saved.value = true
     ElMessage.success('Agent 配置已保存')
   } catch {

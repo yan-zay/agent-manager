@@ -3,6 +3,7 @@ import 'element-plus/dist/index.css'
 import App from './App.vue'
 import router from './router'
 import './styles/main.css'
+import { initializeControlSession } from './services/control-session.js'
 
 const app = createApp(App)
 
@@ -10,4 +11,8 @@ const app = createApp(App)
 
 app.use(router)
 
-app.mount('#app')
+initializeControlSession()
+  .catch(error => {
+    console.error('[ControlSession] Failed to initialize local control session:', error)
+  })
+  .finally(() => app.mount('#app'))

@@ -14,17 +14,33 @@
         <el-tag v-if="undecidedCount > 0" type="warning" size="small"
           >待决策 {{ undecidedCount }}</el-tag
         >
+        <el-tag v-if="openCount > 0" type="warning" size="small">未解决 {{ openCount }}</el-tag>
+        <el-tag v-if="resolvedCount > 0" type="success" size="small"
+          >已解决 {{ resolvedCount }}</el-tag
+        >
+        <el-tag v-if="waivedCount > 0" type="info" size="small"
+          >已豁免 {{ waivedCount }}</el-tag
+        >
       </div>
     </div>
     <div class="review-panel-content">
-      <div v-for="(review, rIdx) in codeReviews" :key="review.id || rIdx" class="review-item">
+      <div
+        v-for="(review, rIdx) in codeReviews"
+        :key="review.id || rIdx"
+        class="review-item"
+        :class="{ 'review-invalidated': review.invalidatedAt }"
+      >
         <div class="review-agent">
           <span class="agent-badge" :class="`agent-${review.agent}`">
             {{ getAgentLabel(review.agent) }}
           </span>
+          <el-tag v-if="review.invalidatedAt" type="info" size="small">快照已失效</el-tag>
           <span v-if="review.overallAssessment" class="review-assessment">
             {{ review.overallAssessment }}
           </span>
+        </div>
+        <div v-if="review.invalidatedAt" class="review-invalidation">
+          {{ review.invalidatedReason || '工作区快照或人工指导已变化，本次审查仅供审计。' }}
         </div>
         <div v-if="review.issues.length > 0" class="review-issues">
           <div
@@ -36,6 +52,9 @@
             <div class="issue-header">
               <el-tag :type="getSeverityType(issue.severity)" size="small">
                 {{ issue.severity }}
+              </el-tag>
+              <el-tag :type="getLifecycleTagType(issue)" size="small" class="lifecycle-tag">
+                {{ getLifecycleLabel(issue) }}
               </el-tag>
               <span v-if="issue.file" class="issue-file">{{ issue.file }}</span>
               <span v-if="issue.line" class="issue-line">:{{ issue.line }}</span>
@@ -51,6 +70,12 @@
             </div>
             <div class="issue-description">{{ issue.description }}</div>
             <div v-if="issue.suggestion" class="issue-suggestion">💡 {{ issue.suggestion }}</div>
+            <div v-if="issue.sources?.length" class="issue-sources">
+              来源：{{ formatIssueSources(issue) }}
+            </div>
+            <div v-if="issue.resolutionEvidence" class="issue-resolution">
+              ✅ 解决证据：{{ formatResolutionEvidence(issue) }}
+            </div>
             <!-- 已决策时显示 comment -->
             <div v-if="issue.decision && issue.comment" class="issue-comment">
               💬 {{ issue.comment }}
@@ -117,30 +142,12 @@ import { ref, computed } from 'vue'
 import { CircleCheck } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { getAgentLabel } from '../utils/status.js'
+import { controlFetch } from '../services/control-session.js'
+import type { AgentRole, CodeIssue, CodeReview as TaskCodeReview } from '../types/task.js'
 
-interface CodeIssue {
+type CodeReview = Omit<TaskCodeReview, 'id' | 'timestamp'> & {
   id?: string
-  source?: 'review' | 'verification'
-  severity: 'critical' | 'major' | 'minor' | 'info'
-  file?: string
-  line?: number
-  description: string
-  suggestion?: string
-  /** 人工决策 */
-  decision?: 'adopted' | 'rejected' | 'deferred'
-  /** 决策备注 */
-  comment?: string
-  /** 决策时间 */
-  decidedAt?: string
-}
-
-interface CodeReview {
-  id?: string
-  runId?: string
-  agent: string
-  issues: CodeIssue[]
-  suggestions?: string[]
-  overallAssessment?: string
+  timestamp?: Date
 }
 
 const props = withDefaults(
@@ -170,6 +177,19 @@ const adoptedCount = computed(() => allIssues.value.filter(i => i.decision === '
 const rejectedCount = computed(() => allIssues.value.filter(i => i.decision === 'rejected').length)
 const deferredCount = computed(() => allIssues.value.filter(i => i.decision === 'deferred').length)
 const undecidedCount = computed(() => allIssues.value.filter(i => !i.decision).length)
+const openCount = computed(
+  () =>
+    allIssues.value.filter(issue => {
+      const status = getLifecycleStatus(issue)
+      return status === 'open' || status === 'reopened'
+    }).length
+)
+const resolvedCount = computed(
+  () => allIssues.value.filter(issue => getLifecycleStatus(issue) === 'resolved').length
+)
+const waivedCount = computed(
+  () => allIssues.value.filter(issue => getLifecycleStatus(issue) === 'waived').length
+)
 const latestRunId = computed(() =>
   props.codeReviews
     .map(review => review.runId)
@@ -181,9 +201,63 @@ function canDecide(review: CodeReview, issue: CodeIssue): boolean {
   return (
     props.taskStatus === 'reviewing' &&
     review.runId === latestRunId.value &&
+    !review.invalidatedAt &&
     issue.source !== 'verification' &&
     (!issue.decision || issue.decision === 'deferred')
   )
+}
+
+function getLifecycleStatus(issue: CodeIssue) {
+  return issue.status || (issue.decision === 'rejected' ? 'waived' : 'open')
+}
+
+function getLifecycleTagType(issue: CodeIssue): 'danger' | 'warning' | 'info' | 'success' {
+  switch (getLifecycleStatus(issue)) {
+    case 'resolved':
+      return 'success'
+    case 'waived':
+      return 'info'
+    case 'reopened':
+      return 'danger'
+    default:
+      return 'warning'
+  }
+}
+
+function getLifecycleLabel(issue: CodeIssue): string {
+  switch (getLifecycleStatus(issue)) {
+    case 'resolved':
+      return '已解决'
+    case 'waived':
+      return '已豁免'
+    case 'reopened':
+      return '重新打开'
+    default:
+      return '未解决'
+  }
+}
+
+function formatIssueSources(issue: CodeIssue): string {
+  const labels = (issue.sources || []).map(source => {
+    if (source.source === 'verification') return `Verification/${source.verificationName || 'required'}`
+    return `Reviewer ${source.agent}`
+  })
+  return [...new Set(labels)].join('、')
+}
+
+function formatResolutionEvidence(issue: CodeIssue): string {
+  const evidence = issue.resolutionEvidence
+  if (!evidence) return ''
+  const parts: string[] = []
+  if (evidence.executionVersion !== undefined) parts.push(`执行版本 v${evidence.executionVersion}`)
+  if (evidence.snapshotId) parts.push(`snapshot ${evidence.snapshotId.slice(0, 20)}`)
+  if (evidence.reviewerRoles?.length) {
+    parts.push(`Reviewer ${evidence.reviewerRoles.map(role => getAgentLabel(role as AgentRole)).join('/')}`)
+  }
+  if (evidence.verificationNames?.length) {
+    parts.push(`Verification ${evidence.verificationNames.join('/')}`)
+  }
+  return parts.join(' · ')
 }
 
 function getSeverityType(severity: string): 'danger' | 'warning' | 'info' | 'success' {
@@ -241,7 +315,7 @@ async function submitWithComment(reviewIndex: number, issueIndex: number) {
   deciding.value = key
 
   try {
-    const res = await fetch(`/api/v1/tasks/${props.taskId}/review-decision`, {
+    const res = await controlFetch(`/api/v1/tasks/${props.taskId}/review-decision`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -304,6 +378,19 @@ async function submitWithComment(reviewIndex: number, issueIndex: number) {
 
 .review-item {
   margin-bottom: 12px;
+}
+
+.review-item.review-invalidated {
+  opacity: 0.65;
+}
+
+.review-invalidation {
+  margin: -2px 0 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-light);
+  font-size: 12px;
 }
 
 .review-agent {
@@ -398,6 +485,17 @@ async function submitWithComment(reviewIndex: number, issueIndex: number) {
   font-size: 12px;
   color: var(--el-text-color-secondary);
   margin-bottom: 6px;
+}
+
+.issue-sources,
+.issue-resolution {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  margin-bottom: 4px;
+}
+
+.issue-resolution {
+  color: var(--el-color-success);
 }
 
 .issue-comment {

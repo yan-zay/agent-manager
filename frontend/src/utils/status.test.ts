@@ -45,9 +45,9 @@ describe('getStatusLabel', () => {
 
 describe('getAgentLabel', () => {
   it('returns correct label for known agents', () => {
-    expect(getAgentLabel('A')).toBe('Claude Code')
-    expect(getAgentLabel('B')).toBe('Codex')
-    expect(getAgentLabel('C')).toBe('CodeWhale')
+    expect(getAgentLabel('A')).toBe('Agent A')
+    expect(getAgentLabel('B')).toBe('Agent B')
+    expect(getAgentLabel('C')).toBe('Agent C')
     expect(getAgentLabel('human')).toBe('人工')
     expect(getAgentLabel('system')).toBe('系统')
   })

@@ -31,7 +31,9 @@
             <el-descriptions-item label="Backend">{{
               status?.backendUrl || '-'
             }}</el-descriptions-item>
-            <el-descriptions-item label="Frontend">{{ frontendUrl }}</el-descriptions-item>
+            <el-descriptions-item label="Frontend">{{
+              frontendUrl
+            }}</el-descriptions-item>
           </el-descriptions>
         </el-card>
 
@@ -41,21 +43,44 @@
               <span>健康检查</span>
             </div>
           </template>
-          <el-table class="responsive-table" :data="status?.checks || []" size="small" border>
-            <el-table-column prop="label" label="检查项" :min-width="isMobile ? 150 : 200" />
-            <el-table-column prop="ok" label="状态" :width="isMobile ? 76 : 100">
+          <el-table
+            class="responsive-table"
+            :data="status?.checks || []"
+            size="small"
+            border
+          >
+            <el-table-column
+              prop="label"
+              label="检查项"
+              :min-width="isMobile ? 150 : 200"
+            />
+            <el-table-column
+              prop="ok"
+              label="状态"
+              :width="isMobile ? 76 : 100"
+            >
               <template #default="{ row }">
                 <el-tag :type="row.ok ? 'success' : 'danger'" size="small">
                   {{ row.ok ? 'OK' : 'Fail' }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column v-if="!isMobile" prop="value" label="值" show-overflow-tooltip>
+            <el-table-column
+              v-if="!isMobile"
+              prop="value"
+              label="值"
+              show-overflow-tooltip
+            >
               <template #default="{ row }">
                 {{ row.value === undefined ? '-' : String(row.value) }}
               </template>
             </el-table-column>
-            <el-table-column v-if="!isMobile" prop="message" label="消息" show-overflow-tooltip>
+            <el-table-column
+              v-if="!isMobile"
+              prop="message"
+              label="消息"
+              show-overflow-tooltip
+            >
               <template #default="{ row }">
                 {{ row.message || '-' }}
               </template>
@@ -69,8 +94,17 @@
               <span>项目</span>
             </div>
           </template>
-          <el-table class="responsive-table" :data="status?.projects || []" size="small" border>
-            <el-table-column prop="project_id" label="项目" :min-width="isMobile ? 110 : 120" />
+          <el-table
+            class="responsive-table"
+            :data="status?.projects || []"
+            size="small"
+            border
+          >
+            <el-table-column
+              prop="project_id"
+              label="项目"
+              :min-width="isMobile ? 110 : 120"
+            />
             <el-table-column
               v-if="!isMobile"
               prop="display_name"
@@ -83,7 +117,11 @@
               label="仓库"
               show-overflow-tooltip
             />
-            <el-table-column prop="default_branch" label="分支" :width="isMobile ? 90 : 120" />
+            <el-table-column
+              prop="default_branch"
+              label="分支"
+              :width="isMobile ? 90 : 120"
+            />
           </el-table>
         </el-card>
 
@@ -101,9 +139,15 @@
               </el-button>
             </div>
           </template>
-          <div v-for="agent in agentConfig" :key="agent.role" class="agent-config-item">
+          <div
+            v-for="agent in agentConfig"
+            :key="agent.role"
+            class="agent-config-item"
+          >
             <el-descriptions :column="isMobile ? 1 : 2" border size="small">
-              <el-descriptions-item label="角色">{{ agent.role }}</el-descriptions-item>
+              <el-descriptions-item label="角色">{{
+                agent.role
+              }}</el-descriptions-item>
               <el-descriptions-item label="名称">
                 <el-input v-model="agent.name" size="small" />
               </el-descriptions-item>
@@ -118,7 +162,46 @@
                 <el-input v-model="agent.cliPath" size="small" />
               </el-descriptions-item>
               <el-descriptions-item label="模型">
-                <el-input v-model="agent.model" size="small" placeholder="使用 CLI 默认模型" />
+                <el-input
+                  v-model="agent.model"
+                  size="small"
+                  placeholder="使用 CLI 默认模型"
+                />
+              </el-descriptions-item>
+              <el-descriptions-item
+                v-if="agent.provider === 'codex'"
+                label="推理强度"
+              >
+                <el-select
+                  v-model="agent.reasoningEffort"
+                  size="small"
+                  placeholder="使用 Codex 默认值"
+                >
+                  <el-option label="低（low）" value="low" />
+                  <el-option label="中（medium）" value="medium" />
+                  <el-option label="高（high）" value="high" />
+                  <el-option label="极高（xhigh）" value="xhigh" />
+                  <el-option label="最大（max）" value="max" />
+                  <el-option label="Ultra（ultra）" value="ultra" />
+                </el-select>
+              </el-descriptions-item>
+              <el-descriptions-item
+                v-if="agent.provider === 'codex'"
+                label="速度"
+              >
+                <el-select
+                  v-model="agent.serviceTier"
+                  size="small"
+                  placeholder="使用 Codex 默认值"
+                >
+                  <el-option label="标准（default）" value="default" />
+                  <el-option label="快速（fast）" value="fast" />
+                  <el-option
+                    label="快速兼容别名（priority）"
+                    value="priority"
+                  />
+                  <el-option label="弹性（flex）" value="flex" />
+                </el-select>
               </el-descriptions-item>
               <el-descriptions-item label="启用">
                 <el-switch v-model="agent.enabled" />
@@ -147,7 +230,10 @@
               <el-table :data="agentLimitRows" size="small" border>
                 <el-table-column prop="role" label="角色" width="72">
                   <template #default="{ row }">
-                    <span class="agent-badge" :class="getAgentBadgeClass(row.role)">
+                    <span
+                      class="agent-badge"
+                      :class="getAgentBadgeClass(row.role)"
+                    >
                       {{ row.role }}
                     </span>
                   </template>
@@ -181,7 +267,11 @@
 
             <el-tab-pane label="任务字段">
               <div class="limit-grid">
-                <label v-for="field in taskFieldRows" :key="field.key" class="limit-field">
+                <label
+                  v-for="field in taskFieldRows"
+                  :key="field.key"
+                  class="limit-field"
+                >
                   <span>{{ field.label }}</span>
                   <el-input-number
                     v-model="contentLimits.taskFields[field.key]"
@@ -197,21 +287,88 @@
           </el-tabs>
         </el-card>
 
+        <el-card class="box-card" shadow="never" style="margin-top: 16px">
+          <template #header>
+            <div class="card-header">
+              <span>全局任务迭代次数</span>
+              <el-button
+                type="primary"
+                size="small"
+                :loading="savingIterations"
+                :disabled="!iterationConfig"
+                @click="saveIterationConfig"
+              >
+                保存
+              </el-button>
+            </div>
+          </template>
+          <el-alert
+            v-if="iterationError"
+            type="error"
+            :closable="false"
+            show-icon
+            :title="iterationError"
+          />
+          <div v-if="iterationConfig" class="iteration-settings">
+            <label class="iteration-field">
+              <span>
+                <strong>方案最大轮数</strong>
+                <small>每次方案生成最多经过的 A/B/C 评审轮数，最少为 2。</small>
+              </span>
+              <el-input-number
+                v-model="iterationConfig.maxPlanIterations"
+                :min="2"
+                :max="20"
+                controls-position="right"
+              />
+            </label>
+            <label class="iteration-field">
+              <span>
+                <strong>执行最大轮数</strong>
+                <small>每次代码执行、验证与审查循环允许的最大轮数。</small>
+              </span>
+              <el-input-number
+                v-model="iterationConfig.maxExecutionIterations"
+                :min="1"
+                :max="20"
+                controls-position="right"
+              />
+            </label>
+            <el-alert
+              type="info"
+              :closable="false"
+              show-icon
+              title="配置从下一次方案或执行运行开始生效；Ultracode 与 Workflow 的额外轮数仍会叠加。"
+            />
+          </div>
+        </el-card>
+
         <!-- Agent CLI 状态 -->
         <el-card class="box-card" shadow="never" style="margin-top: 16px">
           <template #header>
             <div class="card-header">
               <span>Agent CLI 状态</span>
               <el-tag
-                :type="agentsHealth?.summary?.unavailable === 0 ? 'success' : 'warning'"
+                :type="
+                  agentsHealth?.summary?.unavailable === 0
+                    ? 'success'
+                    : 'warning'
+                "
                 size="small"
               >
-                {{ agentsHealth?.summary?.available ?? 0 }}/{{ agentsHealth?.summary?.total ?? 0 }}
+                {{ agentsHealth?.summary?.available ?? 0 }}/{{
+                  agentsHealth?.summary?.total ?? 0
+                }}
                 CLI 可用
               </el-tag>
             </div>
           </template>
-          <el-table class="responsive-table" :data="agentsHealth?.agents || []" size="small" border>
+          <el-table
+            class="responsive-table"
+            :data="agentsHealth?.agents || []"
+            size="small"
+            border
+          >
             <el-table-column label="角色" :width="isMobile ? 58 : 80">
               <template #default="{ row }">
                 <span class="agent-badge" :class="getAgentBadgeClass(row.role)">
@@ -220,22 +377,40 @@
               </template>
             </el-table-column>
             <el-table-column v-if="!isMobile" prop="name" label="名称" />
-            <el-table-column v-if="!isMobile" prop="provider" label="Provider" width="120" />
+            <el-table-column
+              v-if="!isMobile"
+              prop="provider"
+              label="Provider"
+              width="120"
+            />
             <el-table-column label="CLI" :width="isMobile ? 76 : 100">
               <template #default="{ row }">
-                <el-tag :type="row.available ? 'success' : 'danger'" size="small">
+                <el-tag
+                  :type="row.available ? 'success' : 'danger'"
+                  size="small"
+                >
                   {{ row.available ? '可用' : '不可用' }}
                 </el-tag>
               </template>
             </el-table-column>
             <el-table-column v-if="!isMobile" label="响应时间" width="100">
               <template #default="{ row }">
-                {{ row.responseTime !== undefined ? `${row.responseTime}ms` : '-' }}
+                {{
+                  row.responseTime !== undefined ? `${row.responseTime}ms` : '-'
+                }}
               </template>
             </el-table-column>
-            <el-table-column v-if="!isMobile" prop="registered" label="已注册" width="100">
+            <el-table-column
+              v-if="!isMobile"
+              prop="registered"
+              label="已注册"
+              width="100"
+            >
               <template #default="{ row }">
-                <el-tag :type="row.registered ? 'success' : 'info'" size="small">
+                <el-tag
+                  :type="row.registered ? 'success' : 'info'"
+                  size="small"
+                >
                   {{ row.registered ? '是' : '否' }}
                 </el-tag>
               </template>
@@ -254,6 +429,169 @@
             </el-table-column>
           </el-table>
         </el-card>
+
+        <el-card class="box-card" shadow="never" style="margin-top: 16px">
+          <template #header>
+            <div class="card-header">
+              <span>可观测性与运维 SLO（24 小时）</span>
+              <div class="observability-actions">
+                <el-button size="small" @click="exportObservability"
+                  >导出 JSON</el-button
+                >
+                <el-button size="small" @click="loadObservability"
+                  >刷新</el-button
+                >
+              </div>
+            </div>
+          </template>
+          <el-row :gutter="12">
+            <el-col :span="isMobile ? 12 : 6">
+              <el-statistic
+                title="Agent 成功率"
+                :value="observability?.invocations.successRate ?? 100"
+                suffix="%"
+              />
+            </el-col>
+            <el-col :span="isMobile ? 12 : 6">
+              <el-statistic
+                title="预估费用"
+                :value="observability?.invocations.estimatedCostUsd ?? 0"
+                :precision="4"
+                prefix="$"
+              />
+            </el-col>
+            <el-col :span="isMobile ? 12 : 6">
+              <el-statistic
+                title="故障 taskId 可追踪"
+                :value="observability?.faultTraceability.percentage ?? 100"
+                suffix="%"
+              />
+            </el-col>
+            <el-col :span="isMobile ? 12 : 6">
+              <el-statistic title="活动告警" :value="activeAlerts.length" />
+            </el-col>
+          </el-row>
+          <el-descriptions
+            :column="isMobile ? 1 : 4"
+            border
+            size="small"
+            style="margin-top: 16px"
+          >
+            <el-descriptions-item label="最大队列等待">
+              {{ observability?.queue.maximumWaitMs ?? 0 }} ms
+            </el-descriptions-item>
+            <el-descriptions-item label="恢复成功/失败">
+              {{ observability?.recovery.successful ?? 0 }}/{{
+                observability?.recovery.failed ?? 0
+              }}
+            </el-descriptions-item>
+            <el-descriptions-item label="预算阻断">
+              {{ observability?.budgets.blocked ?? 0 }}
+            </el-descriptions-item>
+            <el-descriptions-item label="Containment 失败">
+              {{ observability?.containment.failures ?? 0 }}
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <el-table
+            v-if="activeAlerts.length > 0"
+            class="responsive-table"
+            :data="activeAlerts"
+            size="small"
+            border
+            style="margin-top: 16px"
+          >
+            <el-table-column prop="severity" label="级别" width="90">
+              <template #default="{ row }">
+                <el-tag
+                  :type="row.severity === 'critical' ? 'danger' : 'warning'"
+                  size="small"
+                >
+                  {{ row.severity }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="alert_type" label="告警" min-width="210" />
+            <el-table-column prop="task_id" label="Task" width="90">
+              <template #default="{ row }">{{ row.task_id ?? '-' }}</template>
+            </el-table-column>
+            <el-table-column
+              v-if="!isMobile"
+              prop="last_triggered_at"
+              label="最近触发"
+              min-width="180"
+            />
+          </el-table>
+
+          <div v-if="sloConfig" class="slo-settings">
+            <label>
+              <span>告警窗口（分钟）</span>
+              <el-input-number
+                v-model="sloConfig.windowMinutes"
+                :min="1"
+                :max="5"
+              />
+            </label>
+            <label>
+              <span>评估间隔（ms）</span>
+              <el-input-number
+                v-model="sloConfig.evaluationIntervalMs"
+                :min="1000"
+                :max="60000"
+              />
+            </label>
+            <label>
+              <span>连续调用失败</span>
+              <el-input-number
+                v-model="sloConfig.consecutiveFailures"
+                :min="1"
+                :max="100"
+              />
+            </label>
+            <label>
+              <span>队列等待（ms）</span>
+              <el-input-number
+                v-model="sloConfig.queueWaitMs"
+                :min="1000"
+                :max="86400000"
+              />
+            </label>
+            <label>
+              <span>恢复失败</span>
+              <el-input-number
+                v-model="sloConfig.recoveryFailures"
+                :min="1"
+                :max="100"
+              />
+            </label>
+            <label>
+              <span>预算阻断</span>
+              <el-input-number
+                v-model="sloConfig.budgetBlocks"
+                :min="1"
+                :max="100"
+              />
+            </label>
+            <label>
+              <span>Containment 失败</span>
+              <el-input-number
+                v-model="sloConfig.containmentFailures"
+                :min="1"
+                :max="100"
+              />
+            </label>
+            <el-button
+              type="primary"
+              size="small"
+              :loading="savingSlo"
+              @click="saveSloConfig"
+            >
+              保存 SLO
+            </el-button>
+          </div>
+        </el-card>
+
+        <GovernancePolicyPanel style="margin-top: 16px" />
 
         <!-- 系统统计 -->
         <el-card class="box-card" shadow="never" style="margin-top: 16px">
@@ -293,6 +631,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useApi } from '../composables/useApi'
+import GovernancePolicyPanel from '../components/GovernancePolicyPanel.vue'
 
 interface CheckResult {
   key: string
@@ -325,6 +664,8 @@ const status = ref<SettingsStatus | null>(null)
 const agentConfig = ref<AgentConfigEntry[]>([])
 const savingAgents = ref(false)
 const savingContentLimits = ref(false)
+const savingIterations = ref(false)
+const iterationError = ref<string | null>(null)
 const probingRole = ref<string | null>(null)
 const isMobile = ref(window.innerWidth <= 720)
 const agentsHealth = ref<{
@@ -345,6 +686,27 @@ const stats = ref<{
   byStatus: Record<string, number>
   tasksWithTokenUsage: number
 } | null>(null)
+interface ObservabilityMetrics {
+  invocations: { successRate: number; estimatedCostUsd: number }
+  queue: { maximumWaitMs: number }
+  recovery: { successful: number; failed: number }
+  budgets: { blocked: number }
+  containment: { failures: number }
+  faultTraceability: { percentage: number }
+}
+interface SloConfig {
+  windowMinutes: number
+  evaluationIntervalMs: number
+  consecutiveFailures: number
+  queueWaitMs: number
+  recoveryFailures: number
+  budgetBlocks: number
+  containmentFailures: number
+}
+const observability = ref<ObservabilityMetrics | null>(null)
+const activeAlerts = ref<Array<Record<string, unknown>>>([])
+const sloConfig = ref<SloConfig | null>(null)
+const savingSlo = ref(false)
 
 const frontendUrl = window.location.origin
 
@@ -362,12 +724,18 @@ interface ContentLimitConfig {
   agents: Record<ConfigurableRole, { inputChars: number; outputChars: number }>
 }
 
+interface IterationConfig {
+  maxPlanIterations: number
+  maxExecutionIterations: number
+}
+
 const contentLimits = ref<ContentLimitConfig | null>(null)
+const iterationConfig = ref<IterationConfig | null>(null)
 const agentLimitRows = computed(() =>
   contentLimits.value
-    ? (['A', 'B', 'C'] as const).map(role => ({
+    ? (['A', 'B', 'C'] as const).map((role) => ({
         role,
-        limits: contentLimits.value!.agents[role],
+        limits: contentLimits.value!.agents[role]
       }))
     : []
 )
@@ -377,7 +745,7 @@ const taskFieldRows: Array<{ key: TaskFieldLimitKey; label: string }> = [
   { key: 'feedbackChars', label: '批准反馈与执行指导' },
   { key: 'chatMessageChars', label: '任务对话消息' },
   { key: 'reviewDecisionCommentChars', label: '审查裁决备注' },
-  { key: 'commitMessageChars', label: 'Commit message' },
+  { key: 'commitMessageChars', label: 'Commit message' }
 ]
 
 interface AgentConfigEntry {
@@ -386,6 +754,8 @@ interface AgentConfigEntry {
   provider: string
   cliPath: string
   model?: string
+  reasoningEffort?: string
+  serviceTier?: string
   enabled: boolean
 }
 
@@ -437,9 +807,25 @@ async function loadAgentConfig() {
 async function loadContentLimits() {
   try {
     const res = await api.getContentLimits()
-    if (res.success && res.data) contentLimits.value = res.data as ContentLimitConfig
+    if (res.success && res.data)
+      contentLimits.value = res.data as ContentLimitConfig
   } catch (err) {
     console.error('Failed to load content limits:', err)
+  }
+}
+
+async function loadIterationConfig() {
+  iterationError.value = null
+  try {
+    const res = await api.getIterationConfig()
+    if (res.success && res.data) {
+      iterationConfig.value = res.data as IterationConfig
+    } else {
+      iterationError.value = res.error || '全局任务迭代次数加载失败'
+    }
+  } catch (err) {
+    iterationError.value =
+      err instanceof Error ? err.message : '全局任务迭代次数加载失败'
   }
 }
 
@@ -462,6 +848,56 @@ async function loadStats() {
     }
   } catch (err) {
     console.error('Failed to load stats:', err)
+  }
+}
+
+async function loadObservability() {
+  try {
+    const [metrics, alerts, slo] = await Promise.all([
+      api.getObservabilityMetrics(1440),
+      api.getObservabilityAlerts(),
+      api.getSloConfig()
+    ])
+    if (metrics.success)
+      observability.value = metrics.data as ObservabilityMetrics
+    if (alerts.success && Array.isArray(alerts.data)) {
+      activeAlerts.value = alerts.data as Array<Record<string, unknown>>
+    }
+    if (slo.success) sloConfig.value = slo.data as SloConfig
+  } catch (err) {
+    console.error('Failed to load observability:', err)
+  }
+}
+
+async function saveSloConfig() {
+  if (!sloConfig.value) return
+  savingSlo.value = true
+  try {
+    const res = await api.updateSloConfig(sloConfig.value)
+    if (res.success && res.data) {
+      sloConfig.value = res.data as SloConfig
+      ElMessage.success('SLO 配置已保存')
+    } else {
+      ElMessage.error(res.error || 'SLO 配置保存失败')
+    }
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : 'SLO 配置保存失败')
+  } finally {
+    savingSlo.value = false
+  }
+}
+
+async function exportObservability() {
+  try {
+    const blob = await api.downloadObservability(1440)
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `observability-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+    anchor.click()
+    URL.revokeObjectURL(url)
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '可观测性导出失败')
   }
 }
 
@@ -515,13 +951,33 @@ async function saveContentLimits() {
   }
 }
 
+async function saveIterationConfig() {
+  if (!iterationConfig.value) return
+  savingIterations.value = true
+  try {
+    const res = await api.updateIterationConfig(iterationConfig.value)
+    if (res.success && res.data) {
+      iterationConfig.value = res.data as IterationConfig
+      ElMessage.success('全局任务迭代次数已保存')
+    } else {
+      ElMessage.error(res.error || '保存失败')
+    }
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '保存失败')
+  } finally {
+    savingIterations.value = false
+  }
+}
+
 onMounted(() => {
   window.addEventListener('resize', updateViewport)
   loadStatus()
   loadAgentConfig()
   loadContentLimits()
+  loadIterationConfig()
   loadAgentsHealth()
   loadStats()
+  loadObservability()
 })
 
 onBeforeUnmount(() => {
@@ -590,6 +1046,30 @@ onBeforeUnmount(() => {
   min-height: 64px;
 }
 
+.observability-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.slo-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  align-items: end;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.slo-settings label {
+  display: grid;
+  gap: 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.slo-settings :deep(.el-input-number) {
+  width: 100%;
+}
+
 .limit-tabs {
   min-width: 0;
 }
@@ -610,6 +1090,35 @@ onBeforeUnmount(() => {
 }
 
 .limit-input {
+  width: 100%;
+}
+
+.iteration-settings {
+  display: grid;
+  gap: 14px;
+}
+
+.iteration-field {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) 180px;
+  align-items: center;
+  gap: 20px;
+  color: var(--el-text-color-primary);
+}
+
+.iteration-field span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.iteration-field small {
+  color: var(--el-text-color-secondary);
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.iteration-field :deep(.el-input-number) {
   width: 100%;
 }
 
@@ -646,6 +1155,10 @@ onBeforeUnmount(() => {
     margin-top: 8px;
   }
 
+  .slo-settings {
+    grid-template-columns: 1fr;
+  }
+
   .limit-grid {
     grid-template-columns: 1fr;
   }
@@ -653,6 +1166,11 @@ onBeforeUnmount(() => {
   .limit-field {
     grid-template-columns: 1fr;
     gap: 6px;
+  }
+
+  .iteration-field {
+    grid-template-columns: 1fr;
+    gap: 8px;
   }
 }
 </style>

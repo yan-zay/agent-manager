@@ -5,6 +5,7 @@
  */
 
 import { ref, computed } from 'vue'
+import { controlFetch } from '../services/control-session.js'
 
 interface ApiResponse<T = unknown> {
   success: boolean
@@ -20,16 +21,16 @@ export function useApi() {
   const loading = computed(() => loadingCount.value > 0)
   const error = ref<string | null>(null)
 
-  async function request<T>(url: string, options?: RequestInit): Promise<ApiResponse<T>> {
+  async function request<T>(
+    url: string,
+    options?: RequestInit
+  ): Promise<ApiResponse<T>> {
     loadingCount.value++
     error.value = null
 
     try {
       const target = url.startsWith('/api/') ? url : `${BASE}${url}`
-      const res = await fetch(target, {
-        headers: { 'Content-Type': 'application/json' },
-        ...options,
-      })
+      const res = await controlFetch(target, options)
       const payload = await res.json().catch(() => null)
       if (payload) return payload
 
@@ -45,6 +46,15 @@ export function useApi() {
     }
   }
 
+  async function downloadObservability(windowMinutes = 1440): Promise<Blob> {
+    const res = await controlFetch(
+      `${BASE}/observability/export?windowMinutes=${encodeURIComponent(String(windowMinutes))}`
+    )
+    if (!res.ok)
+      throw new Error(`Observability export failed: HTTP ${res.status}`)
+    return res.blob()
+  }
+
   return {
     loading,
     error,
@@ -54,17 +64,52 @@ export function useApi() {
     updateAgentConfig: (config: unknown) =>
       request('/settings/agents', {
         method: 'PUT',
-        body: JSON.stringify(config),
+        body: JSON.stringify(config)
+      }),
+    getIterationConfig: () => request('/settings/iterations'),
+    updateIterationConfig: (config: unknown) =>
+      request('/settings/iterations', {
+        method: 'PUT',
+        body: JSON.stringify(config)
       }),
     getContentLimits: () => request('/settings/content-limits'),
+    getResourceSettings: () => request('/settings/resources'),
     updateContentLimits: (config: unknown) =>
       request('/settings/content-limits', {
         method: 'PUT',
-        body: JSON.stringify(config),
+        body: JSON.stringify(config)
       }),
     getAgentsHealth: () => request('/settings/agents/health'),
     probeAgent: (role: string) =>
-      request(`/settings/agents/${encodeURIComponent(role)}/probe`, { method: 'POST' }),
+      request(`/settings/agents/${encodeURIComponent(role)}/probe`, {
+        method: 'POST'
+      }),
     getStats: () => request('/settings/stats'),
+    getObservabilityMetrics: (windowMinutes = 1440) =>
+      request(
+        `/observability/metrics?windowMinutes=${encodeURIComponent(String(windowMinutes))}`
+      ),
+    getObservabilityAlerts: () =>
+      request('/observability/alerts?status=active&limit=100'),
+    getSloConfig: () => request('/observability/slo'),
+    updateSloConfig: (config: unknown) =>
+      request('/observability/slo', {
+        method: 'PUT',
+        body: JSON.stringify(config)
+      }),
+    getRiskPolicy: () => request('/governance/risk-policy'),
+    updateRiskPolicy: (policy: unknown) =>
+      request('/governance/risk-policy', {
+        method: 'PUT',
+        body: JSON.stringify({ policy })
+      }),
+    getTaskTemplates: () => request('/governance/task-templates?includeDisabled=true'),
+    createTaskTemplate: (template: unknown) =>
+      request('/governance/task-templates', {
+        method: 'POST',
+        body: JSON.stringify(template)
+      }),
+    getTaskTemplateMetrics: () => request('/governance/task-template-metrics'),
+    downloadObservability
   }
 }

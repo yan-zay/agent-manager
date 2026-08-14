@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useTaskApi, ApiError } from './useTaskApi'
 
+vi.mock('../services/control-session.js', () => ({
+  controlFetch: (input: RequestInfo | URL, init?: RequestInit) =>
+    fetch(input, {
+      headers: { 'Content-Type': 'application/json' },
+      ...init
+    })
+}))
+
 // Mock fetch
 const mockFetch = vi.fn()
 global.fetch = mockFetch
@@ -35,7 +43,7 @@ describe('useTaskApi', () => {
     it('calls correct URL with params', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ success: true, data: { tasks: [], total: 0 } }),
+        json: () => Promise.resolve({ success: true, data: { tasks: [], total: 0 } })
       })
 
       const { listTasks } = useTaskApi()
@@ -49,7 +57,7 @@ describe('useTaskApi', () => {
     it('calls correct URL', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ success: true, data: { id: '1' } }),
+        json: () => Promise.resolve({ success: true, data: { id: '1' } })
       })
 
       const { getTask } = useTaskApi()
@@ -63,7 +71,7 @@ describe('useTaskApi', () => {
     it('sends POST with task data', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ success: true, data: { id: '1' } }),
+        json: () => Promise.resolve({ success: true, data: { id: '1' } })
       })
 
       const { createTask } = useTaskApi()
@@ -73,7 +81,7 @@ describe('useTaskApi', () => {
         '/api/v1/tasks',
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ name: 'Test', requirement: 'Test requirement' }),
+          body: JSON.stringify({ name: 'Test', requirement: 'Test requirement' })
         })
       )
     })
@@ -85,7 +93,7 @@ describe('useTaskApi', () => {
         ok: false,
         status: 404,
         statusText: 'Not Found',
-        json: () => Promise.resolve({ error: 'Task not found' }),
+        json: () => Promise.resolve({ error: 'Task not found' })
       })
 
       const { getTask } = useTaskApi()
@@ -102,7 +110,7 @@ describe('useTaskApi', () => {
     it('throws ApiError on business error', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ success: false, error: 'Already executing' }),
+        json: () => Promise.resolve({ success: false, error: 'Already executing' })
       })
 
       const { getTask } = useTaskApi()
@@ -114,7 +122,7 @@ describe('useTaskApi', () => {
         ok: false,
         status: 500,
         statusText: 'Server Error',
-        json: () => Promise.resolve({ error: 'Internal error' }),
+        json: () => Promise.resolve({ error: 'Internal error' })
       })
 
       const { getTask, error } = useTaskApi()
@@ -131,7 +139,7 @@ describe('useTaskApi', () => {
     it('sends DELETE request', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ success: true, data: null }),
+        json: () => Promise.resolve({ success: true, data: null })
       })
 
       const { deleteTask } = useTaskApi()
@@ -148,7 +156,7 @@ describe('useTaskApi', () => {
     it('sends POST to plan endpoint', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ success: true, data: null }),
+        json: () => Promise.resolve({ success: true, data: null })
       })
 
       const { generatePlan } = useTaskApi()
@@ -165,7 +173,7 @@ describe('useTaskApi', () => {
     it('sends approval with feedback', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ success: true, data: null }),
+        json: () => Promise.resolve({ success: true, data: null })
       })
 
       const { approvePlan } = useTaskApi()
@@ -175,7 +183,7 @@ describe('useTaskApi', () => {
         '/api/v1/tasks/1/approve',
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ approved: false, feedback: 'Need more detail' }),
+          body: JSON.stringify({ approved: false, feedback: 'Need more detail' })
         })
       )
     })
@@ -185,7 +193,7 @@ describe('useTaskApi', () => {
     it('sends message to chat endpoint', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ success: true, data: null }),
+        json: () => Promise.resolve({ success: true, data: null })
       })
 
       const { chatWithA } = useTaskApi()
@@ -195,7 +203,43 @@ describe('useTaskApi', () => {
         '/api/v1/tasks/1/chat',
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ message: 'Hello' }),
+          body: JSON.stringify({ message: 'Hello' })
+        })
+      )
+    })
+  })
+
+  describe('updateTaskAgentConfig', () => {
+    it('sends Codex reasoning effort and service tier overrides', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ success: true, data: null })
+      })
+
+      const { updateTaskAgentConfig } = useTaskApi()
+      await updateTaskAgentConfig('13', [
+        {
+          role: 'B',
+          provider: 'codex',
+          reasoningEffort: 'medium',
+          serviceTier: 'default',
+          inheritGlobal: false
+        }
+      ])
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/api/v1/tasks/13/agent-config',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify([
+            {
+              role: 'B',
+              provider: 'codex',
+              reasoningEffort: 'medium',
+              serviceTier: 'default',
+              inheritGlobal: false
+            }
+          ])
         })
       )
     })
@@ -205,7 +249,7 @@ describe('useTaskApi', () => {
     it('persists human guidance before a rework execution', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ success: true, data: null }),
+        json: () => Promise.resolve({ success: true, data: null })
       })
 
       const { addExecutionGuidance } = useTaskApi()
@@ -215,8 +259,93 @@ describe('useTaskApi', () => {
         '/api/v1/tasks/13/guidance',
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ guidance: '将异常日志改为固定文本' }),
+          body: JSON.stringify({ guidance: '将异常日志改为固定文本' })
         })
+      )
+    })
+  })
+
+  describe('verification profile', () => {
+    it('loads and saves project verification commands', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: null })
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                projectPath: 'D:/repo',
+                name: 'Default',
+                commands: []
+              }
+            })
+        })
+
+      const { getVerificationProfile, saveVerificationProfile } = useTaskApi()
+      await getVerificationProfile('D:/repo')
+      expect(mockFetch).toHaveBeenNthCalledWith(
+        1,
+        '/api/v1/workspace/verification?path=D%3A%2Frepo',
+        expect.any(Object)
+      )
+
+      const commands = [
+        { name: 'unit tests', command: 'npm test', required: true, timeout: 120000 }
+      ]
+      await saveVerificationProfile('D:/repo', 'Default', commands)
+      expect(mockFetch).toHaveBeenNthCalledWith(
+        2,
+        '/api/v1/workspace/verification',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({ projectPath: 'D:/repo', name: 'Default', commands })
+        })
+      )
+    })
+  })
+
+  describe('verification baseline and waiver', () => {
+    it('loads baselines and grants or revokes an expiring waiver', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: [] })
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: { id: 'waiver-1' } })
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: null })
+        })
+      const { getVerificationBaselines, saveVerificationWaiver, revokeVerificationWaiver } =
+        useTaskApi()
+      await getVerificationBaselines('13')
+      expect(mockFetch).toHaveBeenNthCalledWith(
+        1,
+        '/api/v1/tasks/13/verification-baselines',
+        expect.any(Object)
+      )
+      const expiresAt = '2026-08-14T00:00:00.000Z'
+      await saveVerificationWaiver('13', '没有自动命令，采用人工验收。', expiresAt)
+      expect(mockFetch).toHaveBeenNthCalledWith(
+        2,
+        '/api/v1/tasks/13/verification-waiver',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({ reason: '没有自动命令，采用人工验收。', expiresAt })
+        })
+      )
+      await revokeVerificationWaiver('13')
+      expect(mockFetch).toHaveBeenNthCalledWith(
+        3,
+        '/api/v1/tasks/13/verification-waiver',
+        expect.objectContaining({ method: 'DELETE' })
       )
     })
   })
