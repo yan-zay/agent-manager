@@ -11,9 +11,20 @@ import { promisify } from 'util'
 import fs from 'fs'
 import path from 'path'
 import { success, error } from '../utils/result.js'
-import { parseArgvCommand } from '../utils/command-parser.js'
-import { isValidProjectPath, getAllowedProjectRoots } from '../utils/paths.js'
+import {
+  canonicalizeProjectPath,
+  isValidProjectPath,
+  getAllowedProjectRoots
+} from '../utils/paths.js'
 import { getErrorStatus, getSafeErrorMessage } from '../utils/http.js'
+import { query as dbQuery } from '../db.js'
+import { saveVerificationProfile } from '../services/verification-baseline-service.js'
+import {
+  getVerificationCommandsValidationError,
+  type VerificationCommand
+} from '../services/verification-profile-service.js'
+
+export { getVerificationCommandsValidationError } from '../services/verification-profile-service.js'
 
 const execFileAsync = promisify(execFile)
 const router = Router()
@@ -344,58 +355,8 @@ async function validateWorkspace(workspacePath: string): Promise<{
 // Verification Profile
 // ============================================================
 
-import { query as dbQuery, execute as dbExecute } from '../db.js'
-
-export interface VerificationCommand {
-  name: string
-  command: string
-  required: boolean
-  timeout: number
-}
-
-export interface VerificationProfile {
-  projectPath: string
-  name: string
-  commands: VerificationCommand[]
-}
-
 function isVerificationObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-export function getVerificationCommandsValidationError(value: unknown): string | null {
-  if (!Array.isArray(value)) return 'commands must be an array'
-  if (value.length > 20) return 'commands must contain at most 20 entries'
-  for (const command of value) {
-    if (!isVerificationObject(command)) return 'Each command must be an object'
-    if (typeof command.name !== 'string' || !command.name.trim() || command.name.length > 100) {
-      return 'Each command name must be a non-empty string of at most 100 characters'
-    }
-    if (
-      typeof command.command !== 'string' ||
-      !command.command.trim() ||
-      command.command.length > 1000
-    ) {
-      return 'Each command must be a non-empty string of at most 1000 characters'
-    }
-    if (
-      command.timeout !== undefined &&
-      (!Number.isInteger(command.timeout) ||
-        Number(command.timeout) < 1000 ||
-        Number(command.timeout) > 600000)
-    ) {
-      return 'Command timeout must be an integer between 1000 and 600000 milliseconds'
-    }
-    if (command.required !== undefined && typeof command.required !== 'boolean') {
-      return 'Command required must be boolean'
-    }
-    try {
-      parseArgvCommand(command.command)
-    } catch (err: unknown) {
-      return err instanceof Error ? err.message : 'Invalid verification command'
-    }
-  }
-  return null
 }
 
 /**
@@ -413,12 +374,13 @@ router.get('/verification', async (req: Request, res: Response) => {
       return
     }
 
+    const canonicalProjectPath = canonicalizeProjectPath(projectPath)
     const rows = await dbQuery<{
       project_path: string
       name: string
       commands: string
     }>('SELECT project_path, name, commands FROM verification_profiles WHERE project_path = ?', [
-      projectPath,
+      canonicalProjectPath,
     ])
 
     if (rows.length === 0) {
@@ -475,27 +437,13 @@ router.put('/verification', async (req: Request, res: Response) => {
       res.status(400).json(error(validationError))
       return
     }
-    const commands = body.commands.map(command => ({
-      name: command.name.trim(),
-      command: command.command.trim(),
-      required: command.required ?? true,
-      timeout: command.timeout ?? 120000,
-    }))
-
-    await dbExecute(
-      `INSERT INTO verification_profiles (project_path, name, commands)
-       VALUES (?, ?, ?)
-       ON DUPLICATE KEY UPDATE name = VALUES(name), commands = VALUES(commands), updated_at = UTC_TIMESTAMP()`,
-      [body.projectPath, body.name || 'Default', JSON.stringify(commands)]
+    const stored = await saveVerificationProfile(
+      body.projectPath,
+      body.name || 'Default',
+      body.commands
     )
 
-    res.json(
-      success({
-        projectPath: body.projectPath,
-        name: body.name || 'Default',
-        commands,
-      })
-    )
+    res.json(success(stored))
   } catch (err: unknown) {
     res.status(500).json(error(getSafeErrorMessage(err, 'Failed to save verification profile')))
   }

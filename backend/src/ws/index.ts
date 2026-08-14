@@ -2,6 +2,9 @@ import { Server as HttpServer } from 'http'
 import { Server, Socket } from 'socket.io'
 import { sessionManager } from '../services/session/session-manager'
 import type { ChatMessage, TaskStatus } from '../types/session.js'
+import type { LocalControlSecurity } from '../security/local-control.js'
+import { getControlHandshakeError } from '../security/control-handshake.js'
+import { logRuntimeError } from '../services/observability/runtime-log.js'
 
 // 消息去重：记录最近推送的消息 ID，避免 full snapshot 和 incremental 重复
 const recentMessageIds = new Map<string, Set<string>>()
@@ -44,13 +47,30 @@ export interface TaskStatusChangedEvent {
   status: TaskStatus
 }
 
-export function setupWebSocket(httpServer: HttpServer, corsOrigin: string): Server {
+export function setupWebSocket(httpServer: HttpServer, security: LocalControlSecurity): Server {
   const io = new Server(httpServer, {
     cors: {
-      origin: corsOrigin,
-      credentials: true,
+      origin: security.corsOrigin,
+      credentials: true
     },
-    serveClient: false,
+    serveClient: false
+  })
+
+  io.use((socket, next) => {
+    const origin = socket.handshake.headers.origin
+    const suppliedToken =
+      typeof socket.handshake.auth?.controlToken === 'string'
+        ? socket.handshake.auth.controlToken
+        : undefined
+    const handshakeError = getControlHandshakeError(
+      { host: socket.handshake.headers.host, origin, controlToken: suppliedToken },
+      security
+    )
+    if (handshakeError) {
+      next(new Error(handshakeError))
+      return
+    }
+    next()
   })
 
   // 监听 sessionManager 的任务更新事件（防抖推送完整快照）
@@ -71,7 +91,13 @@ export function setupWebSocket(httpServer: HttpServer, corsOrigin: string): Serv
             io.to(`task:${taskId}`).emit('task:update', task)
           }
         } catch (err) {
-          console.error(`[ws] Failed to publish task update for ${taskId}:`, err)
+          logRuntimeError({
+            eventType: 'websocket.task_update_publish_failed',
+            taskId,
+            phase: 'realtime_update',
+            error: err,
+            attributes: { operation: 'publish_task_update' }
+          })
         }
       }, SNAPSHOT_DEBOUNCE_MS)
     )
@@ -84,7 +110,7 @@ export function setupWebSocket(httpServer: HttpServer, corsOrigin: string): Serv
     }
     io.to(`task:${taskId}`).emit('task:message-added', {
       taskId,
-      message,
+      message
     } as TaskMessageAddedEvent)
   })
 
@@ -92,7 +118,7 @@ export function setupWebSocket(httpServer: HttpServer, corsOrigin: string): Serv
   sessionManager.on('status:changed', (taskId: string, status: TaskStatus) => {
     io.to(`task:${taskId}`).emit('task:status-changed', {
       taskId,
-      status,
+      status
     })
   })
 
