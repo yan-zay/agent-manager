@@ -6,10 +6,12 @@
  * 扩展新 harness 只需 registerProvider() 一行，不改任何现有文件。
  */
 
-import type { AgentAdapter } from '../../types/agent.js'
+import type { AgentAdapter, AgentRuntimeConfig } from '../../types/agent.js'
 import { ClaudeCodeAdapter } from './claude-code-adapter.js'
 import { CodexAdapter } from './codex-adapter.js'
 import { CodeWhaleAdapter } from './codewhale-adapter.js'
+import { logRuntimeWarning } from '../observability/runtime-log.js'
+import { writeStructuredLog } from '../observability/structured-logger.js'
 
 /** Harness 可用的角色（仅 A/B/C，不含 human/system） */
 type HarnessRole = 'A' | 'B' | 'C'
@@ -18,7 +20,12 @@ type HarnessRole = 'A' | 'B' | 'C'
 // 注册表
 // ============================================================
 
-type ProviderFactory = (role: HarnessRole, cliPath: string, model?: string) => AgentAdapter
+type ProviderFactory = (
+  role: HarnessRole,
+  cliPath: string,
+  model?: string,
+  runtimeConfig?: AgentRuntimeConfig
+) => AgentAdapter
 
 const registry = new Map<string, ProviderFactory>()
 
@@ -28,7 +35,10 @@ const registry = new Map<string, ProviderFactory>()
  */
 export function registerProvider(name: string, factory: ProviderFactory): void {
   registry.set(name, factory)
-  console.log(`[Registry] Registered provider: ${name}`)
+  writeStructuredLog({
+    eventType: 'agent.provider_registered',
+    provider: name
+  })
 }
 
 /**
@@ -39,14 +49,17 @@ export function createAdapter(
   provider: string,
   role: HarnessRole,
   cliPath: string,
-  model?: string
+  model?: string,
+  runtimeConfig?: AgentRuntimeConfig
 ): AgentAdapter | undefined {
   const factory = registry.get(provider)
   if (!factory) {
-    console.warn(`[Registry] Unknown provider: ${provider}`)
+    logRuntimeWarning({
+      eventType: 'agent.provider_unknown'
+    })
     return undefined
   }
-  return factory(role, cliPath, model)
+  return factory(role, cliPath, model, runtimeConfig)
 }
 
 /** 获取所有已注册的 provider 名称 */
@@ -63,7 +76,10 @@ export function registerBuiltinProviders(): void {
     'claude-code',
     (role, cliPath, model) => new ClaudeCodeAdapter(role, cliPath, model)
   )
-  registerProvider('codex', (role, cliPath, model) => new CodexAdapter(role, cliPath, model))
+  registerProvider(
+    'codex',
+    (role, cliPath, model, runtimeConfig) => new CodexAdapter(role, cliPath, model, runtimeConfig)
+  )
   registerProvider(
     'codewhale',
     (role, cliPath, model) => new CodeWhaleAdapter(role, cliPath, model)

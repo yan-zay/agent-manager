@@ -5,16 +5,42 @@
  * 支持跨平台（Windows、macOS、Linux）
  */
 
-import { execFile, type ChildProcess, type ExecFileOptionsWithStringEncoding } from 'child_process'
+import { execFile } from 'child_process'
 import { randomUUID } from 'crypto'
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
+import { existsSync, readFileSync, unlinkSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { promisify } from 'util'
-import type { AgentAdapter, AgentExecuteOptions, AgentResult } from '../../types/agent.js'
-import { terminateProcessTree } from '../../utils/process-tree.js'
+import type {
+  AgentAdapter,
+  AgentExecuteOptions,
+  AgentResult
+} from '../../types/agent.js'
+import { isDbInitialized } from '../../db.js'
 import { countCharacters, getContentLimits } from '../content-limit-service.js'
-import { beginAgentInvocation, finishAgentInvocation } from '../agent-invocation-service.js'
+import {
+  beginAgentInvocation,
+  createAgentQueueEntry,
+  finishAgentInvocation,
+  transitionAgentQueueEntry
+} from '../agent-invocation-service.js'
+import {
+  ProcessSupervisor,
+  SupervisedProcessError,
+  type SupervisedCommandResult
+} from '../process-supervisor.js'
+import {
+  agentConcurrencyGovernor,
+  getRuntimeResourceLimits
+} from '../resource-governor.js'
+import {
+  completeTaskBudgetAttempt,
+  initializeTaskResourceBudget,
+  prepareTaskBudgetAttempt,
+  TaskBudgetExceededError
+} from '../task-resource-budget-service.js'
+import { writePrivateTextFile } from '../temp-prompt-files.js'
+import { writeStructuredLog } from '../observability/structured-logger.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -44,8 +70,8 @@ const DEFAULT_RETRY_CONFIG: RetryConfig = {
     'timeout',
     'TIMEOUT',
     'network error',
-    'EPIPE',
-  ],
+    'EPIPE'
+  ]
 }
 
 // ============================================================
@@ -62,18 +88,53 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
 
   readonly cliPath: string
   readonly model?: string
+  readonly reasoningEffort?: string
+  readonly serviceTier?: string
   protected defaultTimeout: number
   protected retryConfig: RetryConfig
 
-  /** 活跃的子进程（用于取消执行），按 processId -> { proc, taskId } 跟踪 */
-  private activeProcesses = new Map<string, { proc: ChildProcess; taskId?: string }>()
+  private readonly processSupervisor = new ProcessSupervisor(
+    'AgentProcessSupervisor'
+  )
+  private readonly taskAbortControllers = new Map<string, AbortController>()
+  private readonly stoppedTaskIds = new Set<string>()
+  private stopped = false
 
-  private getOutputBufferBytes(): number {
-    const role = this.role === 'A' || this.role === 'B' || this.role === 'C' ? this.role : 'A'
+  private logRuntimeEvent(
+    eventType: string,
+    options: AgentExecuteOptions | undefined,
+    input: {
+      level?: 'info' | 'warn' | 'error'
+      outcome?: string
+      durationMs?: number
+      error?: unknown
+      attributes?: Record<string, unknown>
+    } = {}
+  ): void {
+    writeStructuredLog({
+      ...input,
+      eventType,
+      requestId: options?.invocation?.requestId,
+      taskId: options?.taskId,
+      runId: options?.invocation?.runId,
+      invocationId: options?.runtimeCorrelation?.invocationId,
+      provider: this.provider,
+      model: this.model,
+      phase: options?.invocation?.phase,
+      attributes: { role: this.role, ...input.attributes }
+    })
+  }
+
+  private getOutputBufferBytes(options?: AgentExecuteOptions): number {
+    const role =
+      this.role === 'A' || this.role === 'B' || this.role === 'C'
+        ? this.role
+        : 'A'
     const configuredChars = getContentLimits().agents[role].outputChars
     return Math.min(
-      256 * 1024 * 1024,
-      Math.max(10 * 1024 * 1024, configuredChars * 8 + 1024 * 1024)
+      getRuntimeResourceLimits().agentOutputBytes,
+      options?.resourceBudget?.maxOutputBytes ?? Number.MAX_SAFE_INTEGER,
+      Math.max(64 * 1024, configuredChars * 4)
     )
   }
 
@@ -92,106 +153,119 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   /**
    * 停止所有活跃的子进程
    */
-  stop(): void {
-    for (const [id, entry] of this.activeProcesses) {
-      try {
-        console.log(`[${this.name}] Killing process ${id}`)
-        terminateProcessTree(entry.proc)
-      } catch (err) {
-        console.warn(`[${this.name}] Failed to kill process ${id}:`, err)
-      }
-    }
-    this.activeProcesses.clear()
+  async stop(): Promise<void> {
+    this.stopped = true
+    for (const controller of this.taskAbortControllers.values())
+      controller.abort()
+    await this.processSupervisor.stopAll()
+    this.taskAbortControllers.clear()
   }
 
   /**
    * 停止指定任务的子进程
    */
-  stopByTaskId(taskId: string): void {
-    for (const [id, entry] of this.activeProcesses) {
-      if (entry.taskId === taskId) {
-        try {
-          console.log(`[${this.name}] Killing process ${id} for task ${taskId}`)
-          terminateProcessTree(entry.proc)
-        } catch (err) {
-          console.warn(`[${this.name}] Failed to kill process ${id}:`, err)
-        }
-        this.activeProcesses.delete(id)
-      }
+  async stopByTaskId(taskId: string): Promise<void> {
+    this.stoppedTaskIds.add(taskId)
+    this.taskAbortControllers.get(taskId)?.abort()
+    await this.processSupervisor.stopByTaskId(taskId)
+  }
+
+  clearTaskCancellation(taskId: string): void {
+    this.stoppedTaskIds.delete(taskId)
+    this.taskAbortControllers.delete(taskId)
+  }
+
+  private getTaskAbortController(taskId: string): AbortController {
+    let controller = this.taskAbortControllers.get(taskId)
+    if (!controller) {
+      controller = new AbortController()
+      this.taskAbortControllers.set(taskId, controller)
     }
+    return controller
   }
 
-  /**
-   * 注册子进程用于跟踪
-   */
-  private registerProcess(proc: ChildProcess, taskId?: string): string {
-    const id = randomUUID()
-    this.activeProcesses.set(id, { proc, taskId })
-    proc.on('exit', () => {
-      this.activeProcesses.delete(id)
-    })
-    return id
+  private getExecutionSignal(
+    options?: AgentExecuteOptions
+  ): AbortSignal | undefined {
+    if (!options?.taskId) return options?.signal
+    if (this.stoppedTaskIds.has(options.taskId)) return AbortSignal.abort()
+    const taskSignal = this.getTaskAbortController(options.taskId).signal
+    if (!options.signal) return taskSignal
+    return AbortSignal.any([taskSignal, options.signal])
   }
 
-  /**
-   * Runs a tracked command with a process-tree timeout. Node's built-in execFile timeout only
-   * terminates the wrapper process, which can leave an Agent child running on Windows.
-   */
   private runTrackedCommand(
     command: string,
     args: string[],
-    options: ExecFileOptionsWithStringEncoding,
+    options: {
+      cwd?: string
+      env?: NodeJS.ProcessEnv
+      windowsHide?: boolean
+      encoding?: BufferEncoding
+    },
     timeout: number,
-    taskId?: string
-  ): Promise<{ stdout: string; stderr: string }> {
-    return new Promise((resolve, reject) => {
-      let timedOut = false
-      let settled = false
-      let forceRejectTimer: NodeJS.Timeout | undefined
-      const proc = execFile(command, args, options, (error, stdout, stderr) => {
-        clearTimeout(timeoutTimer)
-        if (forceRejectTimer) clearTimeout(forceRejectTimer)
-        if (settled) return
-        settled = true
-        if (error) {
-          const commandError = timedOut ? new Error(`ETIMEDOUT after ${timeout}ms`) : error
-          Object.assign(commandError, { stdout: stdout || '', stderr: stderr || '' })
-          reject(commandError)
-          return
-        }
-        resolve({ stdout: stdout || '', stderr: stderr || '' })
-      })
-
-      this.registerProcess(proc, taskId)
-      const timeoutTimer = setTimeout(() => {
-        if (proc.exitCode !== null) return
-        timedOut = true
-        terminateProcessTree(proc)
-        // A detached descendant can keep inherited stdout/stderr handles open after the tracked
-        // wrapper is gone. Do not let that prevent the task timeout from becoming durable.
-        forceRejectTimer = setTimeout(() => {
-          if (settled) return
-          settled = true
-          const commandError = new Error(`ETIMEDOUT after ${timeout}ms`)
-          Object.assign(commandError, { stdout: '', stderr: '' })
-          reject(commandError)
-        }, 5000)
-      }, timeout)
+    executionOptions?: AgentExecuteOptions
+  ): Promise<SupervisedCommandResult> {
+    return this.processSupervisor.run(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+      windowsHide: options.windowsHide,
+      taskId: executionOptions?.taskId,
+      signal: this.getExecutionSignal(executionOptions),
+      totalTimeoutMs: timeout,
+      noProgressTimeoutMs:
+        executionOptions?.noProgressTimeout ??
+        Math.min(getRuntimeResourceLimits().agentNoProgressTimeoutMs, timeout),
+      maxOutputBytes: this.getOutputBufferBytes(executionOptions),
+      maxRssBytes: executionOptions?.resourceBudget?.maxProcessRssBytes,
+      rssPollIntervalMs: executionOptions?.resourceBudget?.rssPollIntervalMs
     })
   }
 
-  private getCommandFailure(error: unknown): { content: string; error: string } {
+  private getCommandFailure(error: unknown): {
+    content: string
+    error: string
+    resourceUsage?: AgentResult['resourceUsage']
+  } {
     const err = error instanceof Error ? error : new Error(String(error))
     const processError = err as Error & {
       code?: string | number
       stdout?: string | Buffer
       stderr?: string | Buffer
     }
-    const content = processError.stdout ? String(processError.stdout).trim() : ''
+    const content = processError.stdout
+      ? String(processError.stdout).trim()
+      : ''
     const stderr = processError.stderr ? String(processError.stderr).trim() : ''
     const message = err.message.trim()
     let details: string
-    if (/^ETIMEDOUT\b/i.test(message)) {
+    if (err instanceof SupervisedProcessError && err.kind === 'total_timeout') {
+      details = message.replace(/^TOTAL_TIMEOUT/i, 'ETIMEDOUT')
+    } else if (
+      err instanceof SupervisedProcessError &&
+      err.kind === 'no_progress_timeout'
+    ) {
+      details = message
+    } else if (
+      err instanceof SupervisedProcessError &&
+      err.kind === 'output_limit'
+    ) {
+      details = message
+    } else if (
+      err instanceof SupervisedProcessError &&
+      (err.kind === 'rss_limit' ||
+        err.kind === 'rss_monitor_error' ||
+        err.kind === 'process_count_limit' ||
+        err.kind === 'global_process_limit' ||
+        err.kind === 'global_rss_limit')
+    ) {
+      details = message
+    } else if (
+      err instanceof SupervisedProcessError &&
+      err.kind === 'aborted'
+    ) {
+      details = message
+    } else if (/^ETIMEDOUT\b/i.test(message)) {
       details = message
     } else if (stderr) {
       // execFile embeds the complete command in Error.message. Returning stderr alone keeps
@@ -204,7 +278,18 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     } else {
       details = message
     }
-    return { content, error: details || 'Command failed' }
+    return {
+      content,
+      error: details || 'Command failed',
+      ...(err instanceof SupervisedProcessError
+        ? {
+            resourceUsage: {
+              observedOutputBytes: err.observedOutputBytes,
+              peakProcessRssBytes: err.peakRssBytes
+            }
+          }
+        : {})
+    }
   }
 
   /**
@@ -221,7 +306,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       }
       await execFileAsync(this.cliPath, ['--version'], {
         timeout: 5000,
-        windowsHide: true,
+        windowsHide: true
       })
       return true
     } catch {
@@ -232,49 +317,66 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   /**
    * 执行 CLI 命令（跟踪子进程以支持取消）
    */
-  protected async executeCli(args: string[], options?: AgentExecuteOptions): Promise<AgentResult> {
+  protected async executeCli(
+    args: string[],
+    options?: AgentExecuteOptions
+  ): Promise<AgentResult> {
     const startTime = Date.now()
     const timeout = options?.timeout || this.defaultTimeout
 
     try {
-      console.log(
-        `[${this.name}] Executing: ${this.cliPath} ${args.join(' ').substring(0, 200)}...`
-      )
+      this.logRuntimeEvent('agent.process_started', options, {
+        outcome: 'running',
+        attributes: { runtime: 'cli' }
+      })
 
       const result = await this.runTrackedCommand(
         this.cliPath,
         args,
         {
           cwd: options?.workingDirectory,
-          maxBuffer: this.getOutputBufferBytes(),
           windowsHide: true,
-          encoding: 'utf8',
+          encoding: 'utf8'
         },
         timeout,
-        options?.taskId
+        options
       )
 
       const duration = Date.now() - startTime
 
       if (result.stderr) {
-        console.warn(`[${this.name}] Stderr: ${result.stderr.substring(0, 500)}`)
+        this.logRuntimeEvent('agent.process_stderr', options, {
+          level: 'warn',
+          error: new Error(result.stderr),
+          attributes: { stderrBytes: Buffer.byteLength(result.stderr, 'utf8') }
+        })
       }
 
       return {
         success: true,
         content: result.stdout.trim(),
         duration,
+        resourceUsage: {
+          observedOutputBytes: result.observedOutputBytes,
+          peakProcessRssBytes: result.peakRssBytes
+        }
       }
     } catch (error: unknown) {
       const duration = Date.now() - startTime
       const failure = this.getCommandFailure(error)
-      console.error(`[${this.name}] Execution failed:`, failure.error.substring(0, 500))
+      this.logRuntimeEvent('agent.process_failed', options, {
+        level: 'error',
+        outcome: 'failure',
+        durationMs: duration,
+        error: new Error(failure.error)
+      })
 
       return {
         success: false,
         content: failure.content,
         error: failure.error,
         duration,
+        resourceUsage: failure.resourceUsage
       }
     }
   }
@@ -309,13 +411,16 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       '$ErrorActionPreference = "Stop"',
       '[Console]::InputEncoding = [System.Text.UTF8Encoding]::new()',
       '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()',
-      '$OutputEncoding = [System.Text.UTF8Encoding]::new()',
+      '$OutputEncoding = [System.Text.UTF8Encoding]::new()'
     ].join('; ')
     const exitCodeCheck =
       'if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
 
     try {
-      console.log(`[${this.name}] Executing PowerShell script...`)
+      this.logRuntimeEvent('agent.process_started', options, {
+        outcome: 'running',
+        attributes: { runtime: 'powershell' }
+      })
 
       const result = await this.runTrackedCommand(
         'powershell.exe',
@@ -325,40 +430,55 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
           '-ExecutionPolicy',
           'Bypass',
           '-Command',
-          `${encodingPrelude}\n${script}\n${exitCodeCheck}`,
+          `${encodingPrelude}\n${script}\n${exitCodeCheck}`
         ],
         {
           cwd: options?.workingDirectory,
-          maxBuffer: this.getOutputBufferBytes(),
           windowsHide: true,
-          encoding: 'utf8',
+          encoding: 'utf8'
         },
         timeout,
-        options?.taskId
+        options
       )
 
       const duration = Date.now() - startTime
 
       if (result.stderr) {
-        console.warn(`[${this.name}] Stderr: ${String(result.stderr).substring(0, 500)}`)
+        this.logRuntimeEvent('agent.process_stderr', options, {
+          level: 'warn',
+          error: new Error(String(result.stderr)),
+          attributes: {
+            stderrBytes: Buffer.byteLength(String(result.stderr), 'utf8')
+          }
+        })
       }
 
       return {
         success: true,
         content: String(result.stdout).trim(),
         duration,
+        resourceUsage: {
+          observedOutputBytes: result.observedOutputBytes,
+          peakProcessRssBytes: result.peakRssBytes
+        }
       }
     } catch (error: unknown) {
       const duration = Date.now() - startTime
       const failure = this.getCommandFailure(error)
 
-      console.error(`[${this.name}] Execution failed:`, failure.error.substring(0, 500))
+      this.logRuntimeEvent('agent.process_failed', options, {
+        level: 'error',
+        outcome: 'failure',
+        durationMs: duration,
+        error: new Error(failure.error)
+      })
 
       return {
         success: false,
         content: failure.content,
         error: failure.error,
         duration,
+        resourceUsage: failure.resourceUsage
       }
     }
   }
@@ -374,7 +494,10 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     const timeout = options?.timeout || this.defaultTimeout
 
     try {
-      console.log(`[${this.name}] Executing bash script...`)
+      this.logRuntimeEvent('agent.process_started', options, {
+        outcome: 'running',
+        attributes: { runtime: 'bash' }
+      })
 
       // 将 PowerShell 风格的脚本转换为 bash 风格
       const bashScript = this.convertToBashScript(script)
@@ -384,40 +507,55 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         ['-c', bashScript],
         {
           cwd: options?.workingDirectory,
-          maxBuffer: this.getOutputBufferBytes(),
           encoding: 'utf8',
           env: {
             ...process.env,
             LANG: 'en_US.UTF-8',
-            LC_ALL: 'en_US.UTF-8',
-          },
+            LC_ALL: 'en_US.UTF-8'
+          }
         },
         timeout,
-        options?.taskId
+        options
       )
 
       const duration = Date.now() - startTime
 
       if (result.stderr) {
-        console.warn(`[${this.name}] Stderr: ${String(result.stderr).substring(0, 500)}`)
+        this.logRuntimeEvent('agent.process_stderr', options, {
+          level: 'warn',
+          error: new Error(String(result.stderr)),
+          attributes: {
+            stderrBytes: Buffer.byteLength(String(result.stderr), 'utf8')
+          }
+        })
       }
 
       return {
         success: true,
         content: String(result.stdout).trim(),
         duration,
+        resourceUsage: {
+          observedOutputBytes: result.observedOutputBytes,
+          peakProcessRssBytes: result.peakRssBytes
+        }
       }
     } catch (error: unknown) {
       const duration = Date.now() - startTime
       const failure = this.getCommandFailure(error)
 
-      console.error(`[${this.name}] Execution failed:`, failure.error.substring(0, 500))
+      this.logRuntimeEvent('agent.process_failed', options, {
+        level: 'error',
+        outcome: 'failure',
+        durationMs: duration,
+        error: new Error(failure.error)
+      })
 
       return {
         success: false,
         content: failure.content,
         error: failure.error,
         duration,
+        resourceUsage: failure.resourceUsage
       }
     }
   }
@@ -445,7 +583,10 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
 
     // 替换 PowerShell 管道调用为 bash 管道
     // $prompt | & 'claude' ... → echo "$prompt" | claude ...
-    bash = bash.replace(/\$\w+\s*\|\s*&\s*'([^']+)'\s+(.+)/g, 'echo "$prompt" | "$1" $2')
+    bash = bash.replace(
+      /\$\w+\s*\|\s*&\s*'([^']+)'\s+(.+)/g,
+      'echo "$prompt" | "$1" $2'
+    )
 
     // 替换 PowerShell 变量引用
     bash = bash.replace(/\$(\w+)\s*\|\s*&/g, 'echo "$$1" |')
@@ -462,7 +603,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
 
   protected writeTempFile(prefix: string, content: string): string {
     const file = this.createTempPath(prefix)
-    writeFileSync(file, content, 'utf-8')
+    writePrivateTextFile(file, content)
     return file
   }
 
@@ -499,7 +640,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         : typeof error === 'object' && error !== null && 'message' in error
           ? String((error as { message: unknown }).message)
           : String(error || '')
-    return this.retryConfig.retryableErrors.some(pattern =>
+    return this.retryConfig.retryableErrors.some((pattern) =>
       msg.toLowerCase().includes(pattern.toLowerCase())
     )
   }
@@ -517,13 +658,63 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
    */
   protected async withRetry(
     operation: () => Promise<AgentResult>,
-    context: string = 'operation'
+    context: string = 'operation',
+    signal?: AbortSignal,
+    options?: AgentExecuteOptions
   ): Promise<AgentResult> {
     let lastResult: AgentResult | null = null
+    let cumulativeInputTokens = 0
+    let cumulativeOutputTokens = 0
+    let usageObserved = false
+    let cumulativeOutputBytes = 0
+    let peakProcessRssBytes = 0
+    let resourceUsageObserved = false
+    let cumulativeDuration = 0
+
+    const accumulate = (result: AgentResult): AgentResult => {
+      cumulativeDuration += Math.max(0, result.duration || 0)
+      if (result.usage) {
+        usageObserved = true
+        cumulativeInputTokens += Math.max(0, result.usage.inputTokens || 0)
+        cumulativeOutputTokens += Math.max(0, result.usage.outputTokens || 0)
+      }
+      if (result.resourceUsage) {
+        resourceUsageObserved = true
+        cumulativeOutputBytes += Math.max(
+          0,
+          result.resourceUsage.observedOutputBytes || 0
+        )
+        peakProcessRssBytes = Math.max(
+          peakProcessRssBytes,
+          Math.max(0, result.resourceUsage.peakProcessRssBytes || 0)
+        )
+      }
+      return {
+        ...result,
+        duration: cumulativeDuration,
+        ...(usageObserved
+          ? {
+              usage: {
+                inputTokens: cumulativeInputTokens,
+                outputTokens: cumulativeOutputTokens
+              }
+            }
+          : {}),
+        ...(resourceUsageObserved
+          ? {
+              resourceUsage: {
+                observedOutputBytes: cumulativeOutputBytes,
+                peakProcessRssBytes
+              }
+            }
+          : {})
+      }
+    }
 
     for (let attempt = 0; attempt <= this.retryConfig.maxRetries; attempt++) {
+      if (signal?.aborted || this.stopped) return this.cancelledResult()
       try {
-        const result = await operation()
+        const result = accumulate(await operation())
 
         // 成功或不可重试的失败直接返回
         if (result.success || !this.isRetryableError(result.error)) {
@@ -535,27 +726,46 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         // 还有重试机会
         if (attempt < this.retryConfig.maxRetries) {
           const delay = this.getRetryDelay(attempt)
-          console.warn(
-            `[${this.name}] ${context} failed (attempt ${attempt + 1}/${this.retryConfig.maxRetries + 1}), ` +
-              `retrying in ${delay}ms... Error: ${result.error?.substring(0, 200)}`
-          )
-          await new Promise(resolve => setTimeout(resolve, delay))
+          this.logRuntimeEvent('agent.retry_scheduled', options, {
+            level: 'warn',
+            outcome: 'retrying',
+            error: result.error,
+            attributes: {
+              operation: context,
+              attempt: attempt + 1,
+              maximumAttempts: this.retryConfig.maxRetries + 1,
+              delayMs: delay
+            }
+          })
+          if (!(await this.waitForRetry(delay, signal)))
+            return accumulate(this.cancelledResult())
         }
       } catch (error: unknown) {
         // 未预期的异常
         const err = error instanceof Error ? error : new Error(String(error))
-        if (attempt < this.retryConfig.maxRetries && this.isRetryableError(err)) {
+        if (
+          attempt < this.retryConfig.maxRetries &&
+          this.isRetryableError(err)
+        ) {
           const delay = this.getRetryDelay(attempt)
-          console.warn(
-            `[${this.name}] ${context} threw (attempt ${attempt + 1}/${this.retryConfig.maxRetries + 1}), ` +
-              `retrying in ${delay}ms... Error: ${err.message.substring(0, 200)}`
-          )
-          await new Promise(resolve => setTimeout(resolve, delay))
+          this.logRuntimeEvent('agent.retry_scheduled', options, {
+            level: 'warn',
+            outcome: 'retrying',
+            error: err,
+            attributes: {
+              operation: context,
+              attempt: attempt + 1,
+              maximumAttempts: this.retryConfig.maxRetries + 1,
+              delayMs: delay
+            }
+          })
+          if (!(await this.waitForRetry(delay, signal)))
+            return accumulate(this.cancelledResult())
           lastResult = {
             success: false,
             content: '',
             error: err.message,
-            duration: 0,
+            duration: 0
           }
         } else {
           throw error
@@ -569,46 +779,200 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         success: false,
         content: '',
         error: 'Max retries exceeded',
-        duration: 0,
+        duration: 0
       }
     )
+  }
+
+  private cancelledResult(): AgentResult {
+    return {
+      success: false,
+      content: '',
+      error: 'ABORT_ERR: Agent invocation cancelled',
+      duration: 0
+    }
+  }
+
+  private async waitForRetry(
+    delay: number,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    if (signal?.aborted || this.stopped) return false
+    return await new Promise<boolean>((resolve) => {
+      let settled = false
+      const finish = (completed: boolean) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+        resolve(completed)
+      }
+      const onAbort = () => finish(false)
+      const timer = setTimeout(() => finish(true), delay)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   private async runObserved(
     prompt: string,
     options: AgentExecuteOptions | undefined,
-    operation: () => Promise<AgentResult>
+    operation: (
+      runAttempt: (
+        attempt: (
+          effectiveOptions: AgentExecuteOptions | undefined
+        ) => Promise<AgentResult>
+      ) => Promise<AgentResult>,
+      observedOptions: AgentExecuteOptions
+    ) => Promise<AgentResult>
   ): Promise<AgentResult> {
     const startedAt = Date.now()
-    const role = this.role === 'A' || this.role === 'B' || this.role === 'C' ? this.role : 'A'
+    const role =
+      this.role === 'A' || this.role === 'B' || this.role === 'C'
+        ? this.role
+        : 'A'
     const limits = getContentLimits().agents[role]
-    const invocationId = await beginAgentInvocation({
+    const signal = this.getExecutionSignal(options)
+    if (this.stopped || signal?.aborted) return this.cancelledResult()
+    const durableTaskId =
+      options?.taskId && isDbInitialized() ? options.taskId : undefined
+    await initializeTaskResourceBudget(durableTaskId)
+    const permit = await agentConcurrencyGovernor.acquire(role, {
       taskId: options?.taskId,
+      projectPath: options?.workingDirectory,
+      signal,
+      ...(durableTaskId
+        ? {
+            persistence: {
+              create: createAgentQueueEntry,
+              transition: transitionAgentQueueEntry
+            }
+          }
+        : {})
+    })
+    const invocationId = await beginAgentInvocation({
+      taskId: durableTaskId,
       role,
       provider: this.provider,
       model: this.model,
+      reasoningEffort: this.reasoningEffort,
+      serviceTier:
+        this.provider === 'codex' && this.serviceTier === 'fast'
+          ? 'priority'
+          : this.serviceTier,
       prompt,
       readOnly: options?.readOnly === true,
-      context: options?.invocation,
+      context: options?.invocation
     })
-    const inputChars = countCharacters(prompt)
-    if (inputChars > limits.inputChars) {
-      const rejected: AgentResult = {
-        success: false,
-        content: '',
-        error: `Agent ${role} input exceeds configured limit: ${inputChars}/${limits.inputChars} characters. No content was truncated.`,
-        duration: 0,
+    const observedOptions: AgentExecuteOptions = {
+      ...options,
+      runtimeCorrelation: {
+        invocationId: invocationId ?? `ephemeral:${randomUUID()}`
       }
-      await finishAgentInvocation(invocationId, rejected, 'rejected')
-      return rejected
     }
-
     try {
-      const result = await operation()
+      const inputChars = countCharacters(prompt)
+      if (inputChars > limits.inputChars) {
+        const rejected: AgentResult = {
+          success: false,
+          content: '',
+          error: `Agent ${role} input exceeds configured limit: ${inputChars}/${limits.inputChars} characters. No content was truncated.`,
+          duration: 0
+        }
+        await finishAgentInvocation(
+          invocationId,
+          rejected,
+          'rejected',
+          this.model
+        )
+        return rejected
+      }
+
+      const runAttempt = async (
+        attempt: (
+          effectiveOptions: AgentExecuteOptions | undefined
+        ) => Promise<AgentResult>
+      ): Promise<AgentResult> => {
+        let effectiveOptions: AgentExecuteOptions | undefined = observedOptions
+        if (durableTaskId) {
+          try {
+            const admission = await prepareTaskBudgetAttempt(
+              durableTaskId,
+              invocationId,
+              this.model
+            )
+            const attemptTimeout = Math.max(
+              1,
+              Math.min(
+                observedOptions.timeout || this.defaultTimeout,
+                admission.remainingWallClockMs
+              )
+            )
+            const wallClockSignal = AbortSignal.timeout(
+              Math.min(admission.remainingWallClockMs, 2_147_483_647)
+            )
+            effectiveOptions = {
+              ...observedOptions,
+              timeout: attemptTimeout,
+              signal: observedOptions.signal
+                ? AbortSignal.any([observedOptions.signal, wallClockSignal])
+                : wallClockSignal,
+              resourceBudget: {
+                // CLI stdout and repository artifacts are independent hard dimensions. Workspace
+                // artifacts are measured by the evidence capture path; do not silently apply the
+                // smaller artifact remainder as an unrelated stdout cap.
+                maxOutputBytes: Math.max(1, admission.remainingOutputBytes),
+                maxProcessRssBytes: admission.maxProcessRssBytes,
+                rssPollIntervalMs:
+                  getRuntimeResourceLimits().processRssPollIntervalMs
+              }
+            }
+          } catch (error) {
+            if (error instanceof TaskBudgetExceededError) {
+              return {
+                success: false,
+                content: '',
+                error: error.message,
+                duration: 0
+              }
+            }
+            throw error
+          }
+        }
+
+        const attemptResult = await attempt(effectiveOptions)
+        if (durableTaskId) {
+          try {
+            await completeTaskBudgetAttempt(
+              durableTaskId,
+              invocationId,
+              this.model,
+              attemptResult
+            )
+          } catch (error) {
+            if (error instanceof TaskBudgetExceededError) {
+              return {
+                ...attemptResult,
+                success: false,
+                content: '',
+                error: error.message
+              }
+            }
+            throw error
+          }
+        }
+        return attemptResult
+      }
+
+      const result = await operation(runAttempt, observedOptions)
       const outputChars = countCharacters(result.content || '')
       if (outputChars > limits.outputChars) {
         const overflowError = `Agent ${role} output exceeds configured limit: ${outputChars}/${limits.outputChars} characters. No partial output was accepted.`
-        await finishAgentInvocation(invocationId, { ...result, error: overflowError }, 'rejected')
+        await finishAgentInvocation(
+          invocationId,
+          { ...result, error: overflowError },
+          'rejected',
+          this.model
+        )
         return {
           success: false,
           content: '',
@@ -616,30 +980,42 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
           duration: result.duration,
           usage: result.usage,
           data: result.data,
+          resourceUsage: result.resourceUsage
         }
       }
-      await finishAgentInvocation(invocationId, result)
+      await finishAgentInvocation(invocationId, result, undefined, this.model)
       return result
     } catch (error: unknown) {
       const failed: AgentResult = {
         success: false,
         content: '',
         error: error instanceof Error ? error.message : String(error),
-        duration: Date.now() - startedAt,
+        duration: Date.now() - startedAt
       }
-      await finishAgentInvocation(invocationId, failed, 'failed')
+      await finishAgentInvocation(invocationId, failed, 'failed', this.model)
       throw error
+    } finally {
+      permit.release()
     }
   }
 
   /**
    * 执行通用任务（带重试）
    */
-  async execute(prompt: string, options?: AgentExecuteOptions): Promise<AgentResult> {
+  async execute(
+    prompt: string,
+    options?: AgentExecuteOptions
+  ): Promise<AgentResult> {
     const retrySafe = options?.retrySafe ?? options?.readOnly === true
-    return this.runObserved(prompt, options, () => {
-      if (!retrySafe) return this.executePrompt(prompt, options)
-      return this.withRetry(() => this.executePrompt(prompt, options), `execute(${this.name})`)
+    return this.runObserved(prompt, options, (runAttempt, observedOptions) => {
+      if (!retrySafe)
+        return runAttempt((effective) => this.executePrompt(prompt, effective))
+      return this.withRetry(
+        () => runAttempt((effective) => this.executePrompt(prompt, effective)),
+        `execute(${this.name})`,
+        this.getExecutionSignal(options),
+        observedOptions
+      )
     })
   }
 
@@ -652,8 +1028,13 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     options?: AgentExecuteOptions
   ): Promise<AgentResult> {
     const prompt = `请为以下需求生成开发方案。\n\n需求：${requirement}\n\n${context || ''}\n\n请输出你的思考过程和具体方案。`
-    return this.runObserved(prompt, options, () =>
-      this.withRetry(() => this.executePrompt(prompt, options), `generatePlan(${this.name})`)
+    return this.runObserved(prompt, options, (runAttempt, observedOptions) =>
+      this.withRetry(
+        () => runAttempt((effective) => this.executePrompt(prompt, effective)),
+        `generatePlan(${this.name})`,
+        this.getExecutionSignal(options),
+        observedOptions
+      )
     )
   }
 
@@ -666,8 +1047,13 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     options?: AgentExecuteOptions
   ): Promise<AgentResult> {
     const prompt = `请审查以下开发方案，给出优化建议和潜在问题。\n\n方案：${plan}\n\n${context || ''}`
-    return this.runObserved(prompt, options, () =>
-      this.withRetry(() => this.executePrompt(prompt, options), `reviewPlan(${this.name})`)
+    return this.runObserved(prompt, options, (runAttempt, observedOptions) =>
+      this.withRetry(
+        () => runAttempt((effective) => this.executePrompt(prompt, effective)),
+        `reviewPlan(${this.name})`,
+        this.getExecutionSignal(options),
+        observedOptions
+      )
     )
   }
 
@@ -680,8 +1066,13 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     options?: AgentExecuteOptions
   ): Promise<AgentResult> {
     const prompt = `请根据以下方案执行开发。\n\n方案：${plan}\n\n${context || ''}`
-    return this.runObserved(prompt, options, () =>
-      this.withRetry(() => this.executePrompt(prompt, options), `executeDevelopment(${this.name})`)
+    return this.runObserved(prompt, options, (runAttempt, observedOptions) =>
+      this.withRetry(
+        () => runAttempt((effective) => this.executePrompt(prompt, effective)),
+        `executeDevelopment(${this.name})`,
+        this.getExecutionSignal(options),
+        observedOptions
+      )
     )
   }
 
@@ -694,8 +1085,13 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     options?: AgentExecuteOptions
   ): Promise<AgentResult> {
     const prompt = `请对以下代码进行审查。\n\n代码变更：${code}\n\n${context || ''}`
-    return this.runObserved(prompt, options, () =>
-      this.withRetry(() => this.executePrompt(prompt, options), `reviewCode(${this.name})`)
+    return this.runObserved(prompt, options, (runAttempt, observedOptions) =>
+      this.withRetry(
+        () => runAttempt((effective) => this.executePrompt(prompt, effective)),
+        `reviewCode(${this.name})`,
+        this.getExecutionSignal(options),
+        observedOptions
+      )
     )
   }
 

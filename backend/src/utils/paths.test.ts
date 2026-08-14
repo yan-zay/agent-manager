@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { isValidProjectPath, getAllowedProjectRoots } from './paths.js'
+import { mkdtempSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  canonicalizeProjectPath,
+  isValidProjectPath,
+  getAllowedProjectRoots
+} from './paths.js'
 
 test('isValidProjectPath', async t => {
   await t.test('returns true for empty path (optional field)', () => {
@@ -48,4 +55,23 @@ test('isValidProjectPath', async t => {
       else process.env.AI_FACTORY_PROJECT_ROOTS = oldRoots
     }
   })
+})
+
+test('canonicalizeProjectPath collapses slash, case, and filesystem aliases', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ai-factory-canonical-path-'))
+  const alias = `${root}-alias`
+  try {
+    symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    assert.equal(canonicalizeProjectPath(alias), canonicalizeProjectPath(root))
+    if (process.platform === 'win32') {
+      assert.equal(
+        canonicalizeProjectPath(root.replace(/\\/g, '/').toUpperCase()),
+        canonicalizeProjectPath(root)
+      )
+    }
+  } finally {
+    if (process.platform === 'win32') rmSync(alias, { force: true })
+    else unlinkSync(alias)
+    rmSync(root, { recursive: true, force: true })
+  }
 })
