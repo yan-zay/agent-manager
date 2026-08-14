@@ -16,16 +16,47 @@ interface ContentLimitSnapshot {
 }
 
 interface MonitoringSnapshot {
-  summary: { totalInvocations: number; inputChars: number; outputChars: number }
+  summary: {
+    totalInvocations: number
+    inputChars: number
+    outputChars: number
+  }
+}
+
+interface IterationConfigSnapshot {
+  maxPlanIterations: number
+  maxExecutionIterations: number
+}
+
+interface AgentConfigSnapshot {
+  role: 'A' | 'B' | 'C'
+  model?: string
+  reasoningEffort?: string
+  serviceTier?: string
 }
 
 interface Fixtures {
   consoleErrors: string[]
   createdTaskIds: string[]
   task: TaskFixture
+  iterationConfig: IterationConfigSnapshot
+  controlHeaders: Record<string, string>
 }
 
 const test = base.extend<Fixtures>({
+  controlHeaders: async ({ request }, use) => {
+    const trustedOrigin = `http://localhost:${process.env.AI_FACTORY_E2E_FRONTEND_PORT || '5174'}`
+    const backendPort = process.env.AI_FACTORY_E2E_BACKEND_PORT || '3101'
+    const response = await request.get(`http://localhost:${backendPort}/api/v1/control-session`, {
+      headers: { Origin: trustedOrigin }
+    })
+    expect(response.ok()).toBeTruthy()
+    const payload = (await response.json()) as ApiEnvelope<{ token: string }>
+    await use({
+      Origin: trustedOrigin,
+      'x-ai-factory-control-token': payload.data.token
+    })
+  },
   consoleErrors: async ({ page }, use) => {
     const errors: string[] = []
     page.on('console', message => {
@@ -36,32 +67,49 @@ const test = base.extend<Fixtures>({
     expect(errors, '页面不应产生 console.error').toEqual([])
   },
 
-  createdTaskIds: async ({ request }, use) => {
+  createdTaskIds: async ({ request, controlHeaders }, use) => {
     const taskIds: string[] = []
     await use(taskIds)
 
     for (const taskId of taskIds) {
-      const response = await request.delete(`/api/v1/tasks/${taskId}`)
+      const response = await request.delete(`/api/v1/tasks/${taskId}`, { headers: controlHeaders })
       expect([200, 404]).toContain(response.status())
     }
   },
 
-  task: async ({ request, createdTaskIds }, use, testInfo) => {
+  task: async ({ request, createdTaskIds, controlHeaders }, use, testInfo) => {
     const suffix = `${Date.now()}-${testInfo.parallelIndex}-${testInfo.retry}`
     const name = `e2e-task-${suffix}`
     const requirement = `E2E isolated fixture ${suffix}`
     const response = await request.post('/api/v1/tasks', {
       data: { name, requirement },
+      headers: controlHeaders
     })
 
     expect(response.ok()).toBeTruthy()
-    const body = (await response.json()) as ApiEnvelope<{ id: string | number }>
+    const body = (await response.json()) as ApiEnvelope<{
+      id: string | number
+    }>
     expect(body.success).toBe(true)
 
     const task = { id: String(body.data.id), name, requirement }
     createdTaskIds.push(task.id)
     await use(task)
   },
+
+  iterationConfig: async ({ request, controlHeaders }, use) => {
+    const response = await request.get('/api/v1/settings/iterations')
+    expect(response.ok()).toBeTruthy()
+    const original = (await response.json()) as ApiEnvelope<IterationConfigSnapshot>
+
+    await use(original.data)
+
+    const restoreResponse = await request.put('/api/v1/settings/iterations', {
+      data: original.data,
+      headers: controlHeaders
+    })
+    expect(restoreResponse.ok()).toBeTruthy()
+  }
 })
 
 async function openTask(page: Page, task: TaskFixture): Promise<void> {
@@ -82,6 +130,14 @@ test.describe('V5 任务控制台', () => {
     await expect(page.locator('.chat-header-tags .el-tag').first()).toContainText('方案规划')
     await expect(page.locator('.requirement-box')).toContainText(task.requirement)
     await expect(page.locator('.chat-messages')).toBeVisible()
+    await expect(page.getByRole('region', { name: '历史消息' })).toBeVisible()
+    await expect(page.getByRole('complementary', { name: '执行过程与任务证据' })).toBeVisible()
+
+    await page.getByRole('button', { name: '专注查看' }).click()
+    await expect(page.getByRole('button', { name: '退出专注' })).toBeVisible()
+    await expect(page.getByRole('complementary', { name: '执行过程与任务证据' })).toBeHidden()
+    await page.getByRole('button', { name: '退出专注' }).click()
+    await expect(page.getByRole('complementary', { name: '执行过程与任务证据' })).toBeVisible()
     expect(consoleErrors).toEqual([])
   })
 
@@ -103,7 +159,9 @@ test.describe('V5 任务控制台', () => {
     const response = await responsePromise
     expect(response.ok()).toBeTruthy()
 
-    const body = (await response.json()) as ApiEnvelope<{ id: string | number }>
+    const body = (await response.json()) as ApiEnvelope<{
+      id: string | number
+    }>
     createdTaskIds.push(String(body.data.id))
     await expect(page.getByRole('dialog', { name: '新建任务' })).toBeHidden()
     await page.getByPlaceholder('搜索任务...').fill(name)
@@ -142,6 +200,11 @@ test.describe('V5 任务控制台', () => {
     await expect(page.locator('.chat-main')).toBeVisible()
     await expect(page.locator('.task-aside')).toBeHidden()
     await expect(page.locator('.scroll-buttons')).toBeHidden()
+    await page.getByRole('tab', { name: /执行过程/ }).click()
+    await expect(page.getByRole('complementary', { name: '执行过程与任务证据' })).toBeVisible()
+    await expect(page.getByRole('region', { name: '历史消息' })).toBeHidden()
+    await page.getByRole('tab', { name: /历史消息/ }).click()
+    await expect(page.getByRole('region', { name: '历史消息' })).toBeVisible()
     await page.getByRole('button', { name: '返回任务列表' }).click()
     await expect(page.locator('.task-aside')).toBeVisible()
     await expect(page.locator('.chat-main')).toBeHidden()
@@ -161,14 +224,63 @@ test.describe('V5 任务控制台', () => {
     expect(consoleErrors).toEqual([])
   })
 
-  test('设置页和健康检查可用', async ({ page, request, consoleErrors }) => {
+  test('设置页和健康检查可用', async ({
+    page,
+    request,
+    consoleErrors,
+    iterationConfig: originalIterations
+  }) => {
     const health = await request.get('/api/health')
     expect(health.ok()).toBeTruthy()
+
+    const agentsResponse = await request.get('/api/v1/settings/agents')
+    expect(agentsResponse.ok()).toBeTruthy()
+    const agents = (await agentsResponse.json()) as ApiEnvelope<AgentConfigSnapshot[]>
+    expect(agents.data.find(agent => agent.role === 'A')).toMatchObject({
+      model: 'gpt-5.6-sol',
+      reasoningEffort: 'xhigh',
+      serviceTier: 'fast'
+    })
+    expect(agents.data.find(agent => agent.role === 'B')).toMatchObject({
+      model: 'gpt-5.6-terra',
+      reasoningEffort: 'xhigh',
+      serviceTier: 'default'
+    })
+    expect(agents.data.find(agent => agent.role === 'C')).toMatchObject({
+      model: 'gpt-5.6-terra',
+      reasoningEffort: 'xhigh',
+      serviceTier: 'default'
+    })
 
     await page.goto('/settings')
     await expect(page.locator('.settings-view')).toBeVisible()
     await expect(page.getByText('健康检查')).toBeVisible()
+    const iterationCard = page.locator('.box-card').filter({ hasText: '全局任务迭代次数' })
+    await expect(iterationCard).toBeVisible()
+    await expect(iterationCard.getByText('方案最大轮数')).toBeVisible()
+    await expect(iterationCard.getByText('执行最大轮数')).toBeVisible()
 
+    const nextIterations = {
+      maxPlanIterations: originalIterations.maxPlanIterations === 6 ? 5 : 6,
+      maxExecutionIterations: originalIterations.maxExecutionIterations === 4 ? 3 : 4
+    }
+    const iterationInputs = iterationCard.getByRole('spinbutton')
+    await iterationInputs.nth(0).fill(String(nextIterations.maxPlanIterations))
+    await iterationInputs.nth(1).fill(String(nextIterations.maxExecutionIterations))
+    const saveResponsePromise = page.waitForResponse(
+      response =>
+        response.url().endsWith('/api/v1/settings/iterations') &&
+        response.request().method() === 'PUT'
+    )
+    await iterationCard.getByRole('button', { name: '保存' }).click()
+    expect((await saveResponsePromise).ok()).toBeTruthy()
+    await expect(page.getByText('全局任务迭代次数已保存')).toBeVisible()
+
+    const savedIterationResponse = await request.get('/api/v1/settings/iterations')
+    const savedIterations = (
+      (await savedIterationResponse.json()) as ApiEnvelope<IterationConfigSnapshot>
+    ).data
+    expect(savedIterations).toEqual(nextIterations)
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(page.getByRole('menuitem', { name: '任务控制台' })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: '设置' })).toBeVisible()
@@ -216,15 +328,65 @@ test.describe('V5 任务控制台', () => {
     expect(monitoring.data.summary).toMatchObject({
       totalInvocations: 0,
       inputChars: 0,
-      outputChars: 0,
+      outputChars: 0
     })
 
     await openTask(page, task)
     await page.getByRole('button', { name: '运行记录' }).click()
     await expect(page.getByText('运行与调用监控')).toBeVisible()
-    await expect(page.getByText('Agent 调用', { exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Agent 调用', exact: true })).toBeVisible()
     await page.getByRole('tab', { name: '调用明细' }).click()
     await expect(page.getByText('暂无 Agent 调用记录')).toBeVisible()
     expect(consoleErrors).toEqual([])
+  })
+
+  test('导入方案必须重新人工授权且不能继承无人值守授权', async ({
+    request,
+    createdTaskIds,
+    controlHeaders
+  }) => {
+    const name = `e2e-import-${Date.now()}`
+    const response = await request.post('/api/v1/tasks/import', {
+      headers: controlHeaders,
+      data: {
+        task: {
+          name,
+          requirement: 'Imported evidence must not authorize a local write run',
+          autoExecute: true,
+          directExecutionRiskAccepted: true,
+          verificationWaiver: {
+            reason: 'Historical waiver must not authorize the importing installation'
+          }
+        },
+        finalPlan: {
+          content: 'Imported final plan',
+          adoptedSuggestions: [],
+          rejectedSuggestions: []
+        },
+        humanApproval: {
+          approved: true,
+          timestamp: '2026-08-12T00:00:00.000Z'
+        }
+      }
+    })
+    expect(response.ok()).toBeTruthy()
+    const imported = (await response.json()) as ApiEnvelope<{ id: string | number }>
+    const taskId = String(imported.data.id)
+    createdTaskIds.push(taskId)
+
+    const taskResponse = await request.get(`/api/v1/tasks/${taskId}`)
+    expect(taskResponse.ok()).toBeTruthy()
+    const taskBody = (await taskResponse.json()) as ApiEnvelope<{
+      status: string
+      autoExecute: boolean
+      humanApproval: unknown
+      verificationWaiver: unknown
+    }>
+    expect(taskBody.data).toMatchObject({
+      status: 'plan_ready',
+      autoExecute: false,
+      humanApproval: null,
+      verificationWaiver: null
+    })
   })
 })

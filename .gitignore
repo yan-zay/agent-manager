@@ -20,3 +20,8 @@ screenshots/
 .playwright-mcp
 output
 test-results
+playwright-report/
+coverage/
+.env.*
+!.env.example
+control-plane/configs/projects.yml

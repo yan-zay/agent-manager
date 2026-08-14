@@ -1,0 +1,15 @@
+projects:
+  - project_id: agent-manager
+    company: local
+    project_name: agent-manager
+    display_name: AI-Factory Manager
+    github_repo: ""
+    repo_path: /path/to/agent-manager
+    default_branch: main
+    max_dev_workers: 1
+    max_review_workers: 2
+    tech_profile:
+      language: TypeScript
+      java_version: ""
+      framework: Express + Vue
+      build_tool: npm
