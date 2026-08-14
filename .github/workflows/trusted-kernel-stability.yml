@@ -153,7 +153,7 @@ jobs:
       - run: npm run test:windows-chaos
       - name: Upload Windows containment evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-containment-chaos-${{ matrix.run }}
           path: test-results/windows-containment-chaos.json
