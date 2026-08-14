@@ -1,14 +1,14 @@
 # CLAUDE.md
 
-本文件为 Claude Code (claude.ai/code) 在本仓库中工作时提供指导。
+本文件为在本仓库中工作的 Agent 提供详细设计指导。产品目标、优先级、阶段门禁和 no-go 以 [产品与工程路线图](docs/PRODUCT-ROADMAP.md) 为准；P0/P1 的工程证据与尚待外部实证项分别见 [P0 验收报告](docs/P0-ACCEPTANCE-REPORT.md) 和 [P1 验收报告](docs/P1-ACCEPTANCE-REPORT.md)。
 
 ## 项目简介
 
-AI-Factory Manager — 本地 Web 控制面板，用于**多模型协作开发**。系统通过 A (Claude Code)、B (Codex)、C (CodeWhale) 三个 AI Agent 的协作，完成从需求分析到代码开发的全流程。
+AI-Factory Manager — 本地优先、证据驱动、策略控制的 **AI 开发控制面**。系统通过 A/B/C 三个独立 Agent 角色完成从需求分析到可审计代码变更包的全流程；新安装目标默认均使用 Codex，其他 Provider 作为显式覆盖。
 
 **核心理念**：参考 Codex 客户端的工作方式，让多个 AI Agent 像聊天群一样交流，用户可以实时看到他们的思考过程和交互。
 
-**项目定位**：AI 开发控制台 / AI Development Control Plane — 核心不是"替代 Claude Code/Codex/CodeWhale 执行"，而是把它们的计划、审查、执行、证据、人工决策、失败恢复统一管起来。
+**项目定位**：AI Development Control Plane — 核心不是替代 Codex、Claude Code 或 CodeWhale 等 Agent Harness，而是把执行授权、计划、审查、执行、证据、人工决策和失败恢复统一管起来。
 
 ### 当前项目阶段：内测
 
@@ -22,7 +22,7 @@ AI-Factory Manager — 本地 Web 控制面板，用于**多模型协作开发**
 ### 1. 创建任务
 - 用户输入任务名称和需求
 - 选择工作区（项目目录和 Git 分支）
-- 可选：开启 Ultracode、Workflow、自动执行模式
+- 可选：开启 Ultracode、Workflow，并明确选择执行授权策略；默认需要人工批准，免方案批准的 `direct_execution` 必须显式授权
 
 ### 2. 方案生成（聊天群式交互）
 ```
@@ -35,10 +35,11 @@ A → 决策（采纳/拒绝建议，显示在聊天界面）
 A → 输出最终方案（显示在聊天界面）
 ```
 
-### 3. 人工确认
-- 用户查看整个讨论过程
-- 批准或拒绝方案
-- 拒绝时提供反馈 → A 根据反馈重新生成方案 → B/C 再审
+### 3. 执行授权
+- 默认 `approvalPolicy=required`：用户查看讨论过程后批准或拒绝方案；拒绝时提供反馈，A 重新生成方案并由 B/C 再审
+- 可选无人值守模式：必须在规划前显式选择并确认高风险提示；当前兼容字段为 `autoExecute=true`，后端强制风险确认、持久化 consent，并把执行授权 SHA-256 绑定到最终方案
+- 无人值守模式默认关闭，不得由全局设置、导入或模板隐式开启，也不得在活跃 run 中切换；导入的历史批准与验证豁免不构成本机授权
+- 无人值守方案即使达到最大规划轮次仍未收敛，也会使用最新候选方案继续；因此在 P0 总门禁前只允许明确授权的测试仓库
 
 ### 4. 执行开发
 - A 执行代码开发
@@ -47,22 +48,23 @@ A → 输出最终方案（显示在聊天界面）
 - 控制面 `verificationResults` 是测试状态的权威证据；A/reviewer 未自行重跑不能据此声称“未经验证”
 - 人工模式发现问题时持久化为 `reviewing + paused run`，逐项决策后显式继续
 - 人工 decision comment 优先于 reviewer suggestion；人工执行指导按同一 reviewer 快照生效，审查期间更新会使旧审查失效
-- 至少一个 reviewer 成功且所有成功 reviewer 无问题后才算收敛
+- 至少启用一个 reviewer，且所有启用 reviewer 都成功并无阻断问题后才算收敛
+- 无论采用何种执行授权策略，都不能跳过 Git 隔离边界（默认严格分支或显式托管 worktree）、Verification Profile 或 B/C reviewer
 
 ### 5. 完成任务
 - 所有审查通过后进入 `awaiting_acceptance`
 - 人工可从 `awaiting_acceptance` 要求继续修改，保留任务分支和历史运行
-- 只有人工最终验收后才标记 `completed`
+- `direct_execution` 只免方案执行前的交互式批准；只有人工最终验收后才标记 `completed`
 
-## 当前执行隔离策略：严格分支模式
+## 当前执行隔离策略：严格分支默认 + 托管 worktree 可选
 
-当前项目优先实现**严格分支模式**，暂不把 Git worktree 作为 P0 需求。
+当前项目默认使用**严格分支模式**。P1-07 已实现任务创建时显式选择的托管
+`worktree`，只用于同项目隔离并行、高风险自动执行或保留多个现场；它不是模板或全局默认。
 
-### 为什么暂不强制 worktree
-- 实际使用以单任务串行开发为主时，功能分支 + 当前项目目录已经能满足主要开发流程
-- A 负责执行，B/C 负责审查，默认不让多个 Agent 在同一个项目上并行写代码
-- worktree 更适合多任务并行、高风险自动执行、保留多个任务现场等后续增强场景
-- 过早引入 worktree 会增加路径管理、清理、分支同步、依赖安装和 UI 复杂度
+### 为什么仍默认严格分支
+- 单任务串行开发时，功能分支 + 当前项目目录仍是成本最低且最易理解的流程
+- A 负责执行，B/C 负责只读审查，单任务本身不需要多个 Agent 并行写同一工作区
+- worktree 会额外占用磁盘并引入独立依赖安装和清理，因此必须由用户按任务显式选择
 
 ### 严格分支模式要求
 - 执行前必须确认目标项目是 Git 仓库，并记录 `baseCommit`
@@ -74,10 +76,13 @@ A → 输出最终方案（显示在聊天界面）
 - 支持一键生成 commit 或回滚到执行前状态
 - `branch` 字段不能只作为 prompt 文本使用；后端必须真实校验/切换/记录当前分支
 
-### 未来可选增强：worktree 隔离模式
-- worktree 作为后续可选模式，不替代严格分支模式
-- 适用场景：多任务并行、自动执行任务、高风险大改动、需要保留任务现场、需要多实现对比
-- 未来可提供三档模式：`current-directory`（人工监督）、`strict-branch`（默认推荐）、`worktree`（强隔离）
+### 托管 worktree 模式要求
+- 从干净源仓库记录完整 `baseCommit`，在受控根目录创建 `ai-task/{taskId}` 独立分支和工作区
+- 持久化源仓库、精确 worktree 路径及其 hash、任务分支、base commit、状态和磁盘用量
+- execute admission 必须重新验证目录、分支、祖先关系、生命周期状态和单任务/总磁盘预算
+- 服务启动时恢复 `creating/ready/recovery_required` 状态并执行安全 `git worktree prune`
+- 活跃 run 禁止清理；脏现场要求二次显式确认；清理只允许已验证的精确目标
+- 超预算只能在创建前拒绝新 worktree，不能删除或修改既有任务现场
 
 ## 核心功能
 
@@ -99,10 +104,12 @@ A → 输出最终方案（显示在聊天界面）
 ### Agent 角色
 | 角色 | 工具 | 头像 | 职责 |
 |------|------|------|------|
-| A | Claude Code + DeepSeek V4 Pro | 紫色 | 默认主力，生成方案并执行代码 |
-| B | Codex + GPT-5.5 | 粉色 | 次主力/可切换主力，审查方案与代码 |
-| C | CodeWhale + DeepSeek V4 Pro | 蓝色 | 非主力 reviewer，审查方案与代码 |
-| 人工 | 用户 | 👤 | 确认方案，提供反馈 |
+| A | Codex + `gpt-5.6-sol` | 紫色 | 默认主力；`xhigh` + `fast`（快速），生成方案、决策并执行代码 |
+| B | Codex + `gpt-5.6-terra` | 粉色 | 独立 reviewer；`xhigh` + `default`（标准），只读审查方案与代码 |
+| C | Codex + `gpt-5.6-terra` | 蓝色 | 独立 reviewer；`xhigh` + `default`（标准），只读审查方案与代码 |
+| 人工 | 用户 | 👤 | 选择授权策略、提供反馈并最终验收 |
+
+上述默认值已进入新库配置和旧内置默认迁移；显式自定义值不覆盖。实际 invocation 配置仍以每次调用 span 为权威。
 
 ## 命令
 
@@ -110,7 +117,13 @@ A → 输出最终方案（显示在聊天界面）
 ```bash
 npm install
 npm run dev          # tsx watch — 热重载开发服务器，端口 :3001
-npm test             # node:test + tsx，后端单元测试（190 个用例）
+npm test             # node:test + tsx，后端单元测试（当前 400 个用例）
+npm run test:trusted-kernel # 策略覆盖、数据库故障注入和 OS 边界门禁
+npm run test:integration    # 真实隔离 MySQL + 临时 Git + 假 Codex/P1 数据与 worktree
+npm run test:n-minus-two    # schema 13/14 到当前 schema 的升级门禁
+npm run benchmark:task-summary # 10k 消息 + 100 MiB artifact 摘要 benchmark
+npm run data:drill -- --source <backup> --scratch <dir> # 隔离恢复机制演练；不替代月度生产等价演练
+npm run test:windows-chaos  # Windows 原生 containment 100 轮混沌
 npm run build        # tsc → dist/
 npm start            # node dist/index.js
 ```
@@ -137,15 +150,33 @@ backend/                    Express + TypeScript (CommonJS, ES2022)
     index.ts                入口 — Express + Socket.IO 设置，挂载路由，注册 Agent
     config.ts               从环境变量加载 MySQL 凭据
     db.ts                   mysql2/promise 连接池
-    migrate.ts              启动时自动迁移（建表 + ENUM 升级 + base_commit 列）
+    migrate.ts              迁移 ledger/checksum/数据库锁 + 兼容升级
     routes/
       tasks.ts              任务 CRUD + 操作 API（plan/approve/execute/complete/stop/chat/review-decision/commit/rollback/agent-config/runs/export/import）
       workspace.ts          工作区扫描 + Git 分支 + 验证 + Verification Profile API
       settings.ts           系统设置 + Agent 配置 + 动态内容限制 + 健康检查 + 统计 API
+      governance.ts         版本化风险策略、预评估、任务模板和创建效率指标
+      observability.ts      指标、导出、持久告警和 SLO 配置
     services/
       session/
-        session-manager.ts      会话管理器（任务 CRUD、消息、方案、审查、JSON 字段原子更新、并发锁）
-        agent-orchestrator.ts   Agent 编排器（方案循环、执行循环、收敛判断、证据提取、验证触发）
+        session-manager.ts      会话、授权、状态、run 与旧数据安全降级
+        agent-orchestrator.ts   方案/执行/验证/reviewer 循环
+      process-supervisor.ts     子进程、取消、总/无进展超时与输出上限
+      resource-governor.ts      全局/角色并发及运行资源门禁
+      task-state-machine.ts     集中合法状态边
+      task-audit-service.ts     授权记录和追加式哈希审计
+      evidence-bundle-service.ts  可复算导出清单
+      issue-lifecycle.ts        reviewer 问题 fingerprint 与生命周期
+      verification-profile-service.ts  Profile 检测与配置
+      verification-baseline-service.ts 基线绑定、分类与离线复算
+      task-history-store.ts    正规化追加式历史与 legacy 迁移/回滚
+      task-import-service.ts   单事务 import 与外部证据降权
+      artifact-retention-service.ts CAS 保留、可恢复 GC 与完整性校验
+      data-backup-service.ts   从一致性 SQL 快照推导 artifact 清单的备份和非覆盖恢复
+      risk-policy-service.ts   版本化风险决策、模板、admission 与实际写后重评估
+      review-efficiency-service.ts reviewer/验证/人工决策效率指标
+      task-worktree-service.ts 托管 worktree 生命周期、恢复、预算和精确清理
+      observability/           脱敏结构化事件、指标、SLO 和告警
       agent/
         base-adapter.ts         Agent 适配器基类（异步 CLI、跨平台、重试、任务级进程树跟踪）
         claude-code-adapter.ts  Claude Code CLI 适配器
@@ -169,20 +200,26 @@ backend/                    Express + TypeScript (CommonJS, ES2022)
       08-task-runs-table.sql 运行实例表
       09-verification-profiles.sql 验证配置表
       10-agent-invocations.sql Agent 调用监控表
+      11—14                 审计/授权、持久 lease、资源治理、workspace artifact
+      15-task-history-artifacts.sql 正规化任务历史、通用 CAS 与生命周期操作
+      17-verification-baselines.sql 不可变 Verification baseline
+      18-observability-slo.sql 结构化事件、持久告警和 invocation request ID
+      19-risk-policy-templates.sql 风险策略版本、决策、模板与创建指标
+      20-task-worktrees.sql  可选托管 worktree 生命周期
 
 frontend/                   Vue 3 + Vite + Element Plus
   src/
     main.ts                 应用引导
     views/
       TaskConsoleView.vue   任务控制台（主页面，含 retry/commit/rollback 处理）
-      SettingsView.vue      设置页面（Agent 配置 + 健康检查 + 系统统计）
+      SettingsView.vue      设置页面（Agent 配置 + 风险策略/模板 + 健康检查 + 系统统计）
       NotFoundView.vue      404 页面
     components/
       TaskList.vue          任务列表组件（搜索、加载更多）
       TaskHeader.vue        任务头部（状态、生成方案、开始执行、验收完成、提交变更、回滚代码、运行记录、三种重试按钮）
       MessageList.vue       消息列表（Markdown 渲染、XSS 防护）
       ChatInput.vue         聊天输入组件
-      CreateTaskDialog.vue  创建任务对话框（项目选择、分支选择）
+      CreateTaskDialog.vue  创建任务对话框（模板、风险预评估、项目/分支、严格分支/worktree）
       ApproveDialog.vue     人工确认对话框
       ReviewPanel.vue       代码审查面板（决策状态、comment 输入、采纳/拒绝/稍后/待决策统计）
       TaskTimeline.vue      任务时间线
@@ -190,6 +227,8 @@ frontend/                   Vue 3 + Vite + Element Plus
       TokenCostTrend.vue    Token 消耗趋势
       AgentConfigPanel.vue  任务级 Agent 配置面板（provider/model/cliPath/enabled）
       RunDetailDialog.vue   运行与调用监控（轮次、角色字符/Token、调用 span）
+      ExecutionProcessPanel.vue  证据、verification 与 reviewer 效率指标
+      GovernancePolicyPanel.vue 风险策略、保护路径、模板和样本量提示
     composables/
       useTaskApi.ts         任务 API（含运行记录、调用监控、审查决策和 Git 操作）
       useTaskWebSocket.ts   任务 WebSocket（增量推送 + 自动重连）
@@ -204,6 +243,21 @@ frontend/                   Vue 3 + Vite + Element Plus
 ```
 
 ## 数据库
+
+下列 SQL 片段用于说明核心字段，不是完整现行 DDL；权威定义是 `backend/schema/`
+01—20 与 `backend/src/migrate.ts` 的 introspection 兼容步骤。P1 新建任务以
+`history_storage_version=1` 使用正规化历史，tasks 上的旧 JSON 列只承担兼容/迁移边界，
+不得继续把它们描述为唯一权威存储。
+
+P1 主要表组：
+
+- `content_artifacts`、`task_history_records`、`task_imported_evidence`、
+  `task_history_migration_backups`、`data_lifecycle_operations`；
+- `verification_baselines`；
+- `observability_events`、`observability_alerts`；
+- `risk_policy_versions`、`task_policy_decisions`、`task_templates`、
+  `task_creation_metrics`；
+- `task_worktrees`。
 
 ### tasks 表
 ```sql
@@ -304,8 +358,25 @@ CREATE TABLE verification_profiles (
 - `PUT /api/v1/tasks/:id/agent-config` — 更新任务级 Agent 配置覆盖
 - `GET /api/v1/tasks/:id/runs` — 获取运行实例列表
 - `GET /api/v1/tasks/:id/monitoring` — 获取循环轮次、角色流量和逐调用 span
+- `GET /api/v1/tasks/:id/verification-baselines` — 获取不可变 Verification baseline 证据
+- `PUT /api/v1/tasks/:id/verification-waiver` — 保存带 actor/scope/reason/expiry 的最小 waiver
+- `DELETE /api/v1/tasks/:id/verification-waiver` — 撤销 waiver
+- `GET /api/v1/tasks/:id/worktree` — 获取托管 worktree 生命周期与磁盘信息
+- `POST /api/v1/tasks/:id/worktree/cleanup` — 显式清理已验证目标；活跃 run/脏现场受门禁
+- `GET /api/v1/tasks/:id/logs` — 查询 task correlation 的结构化脱敏事件
 - `GET /api/v1/tasks/:id/export` — 导出任务数据
 - `POST /api/v1/tasks/import` — 导入任务数据
+
+### 治理与可观测性
+- `GET/PUT /api/v1/governance/risk-policy` — 获取或创建版本化风险策略
+- `POST /api/v1/governance/risk-assessment` — 预评估仓库、路径、规模、验证和预算风险
+- `GET/POST /api/v1/governance/task-templates` — 列出或创建不含自动授权/waiver 的任务模板
+- `GET /api/v1/governance/task-template-metrics` — 获取模板/非模板创建耗时原始指标
+- `GET /api/v1/observability/metrics` — 按任务、Provider、模型和阶段查询成本/运行指标
+- `GET /api/v1/observability/export` — 导出可观测性证据
+- `GET /api/v1/observability/alerts` — 查询持久 SLO 告警
+- `GET/PUT /api/v1/observability/slo` — 获取或更新受 5 分钟检测上限约束的 SLO 配置
+- `GET /api/health` — 无依赖 liveness；`GET /api/ready` — 数据库/迁移/关闭状态 readiness
 
 ### 工作区
 - `GET /api/v1/workspace/projects` — 获取项目列表
@@ -320,6 +391,8 @@ CREATE TABLE verification_profiles (
 - `PUT /api/v1/settings/agents` — 更新 Agent 配置（持久化到数据库）
 - `GET /api/v1/settings/content-limits` — 获取任务字段与 A/B/C I/O 字符上限
 - `PUT /api/v1/settings/content-limits` — 更新动态字符上限；活跃任务期间禁止修改
+- `GET /api/v1/settings/iterations` — 获取方案/执行循环的全局基础最大轮数
+- `PUT /api/v1/settings/iterations` — 更新全局基础最大轮数；活跃任务期间禁止修改
 - `GET /api/v1/settings/agents/health` — Agent CLI 可执行性检查（命令存在、响应时间）
 - `POST /api/v1/settings/agents/:role/probe` — 用户显式触发真实推理/鉴权探测
 - `GET /api/v1/settings/stats` — 系统统计（任务数、状态分布、活跃度）
@@ -347,6 +420,20 @@ CREATE TABLE verification_profiles (
 | `AI_FACTORY_ROOT` | AI-Factory 根目录（默认：D:/WorkSpace/AI-Factory） |
 | `AI_FACTORY_PROJECT_ROOTS` | 允许扫描的项目目录（逗号分隔） |
 | `AI_FACTORY_CORS_ORIGIN` | CORS 允许的来源（默认：http://localhost:5173） |
+| `AI_FACTORY_CONTROL_TOKEN` | 本地写 API/WS 控制令牌；省略时进程内随机生成 |
+| `AI_FACTORY_MAX_REQUEST_BODY_BYTES` | HTTP 请求体硬上限（默认 8 MiB） |
+| `AI_FACTORY_MAX_WRITE_REQUESTS_PER_MINUTE` | 本地写请求每分钟上限（默认 120） |
+| `AI_FACTORY_MAX_AGENT_OUTPUT_BYTES` | 单次 Agent 输出字节上限（默认 8 MiB） |
+| `AI_FACTORY_MAX_AGENT_CONCURRENCY[_A/_B/_C]` | 全局及角色并发上限 |
+| `AI_FACTORY_TASK_MAX_ARTIFACT_BYTES` | 单任务 artifact 硬预算 |
+| `AI_FACTORY_WORKSPACE_ARTIFACTS_DIR` | 内容寻址 artifact 根目录 |
+| `AI_FACTORY_WORKTREE_MAX_BYTES` | 单个托管 worktree 磁盘预算（默认 2 GiB） |
+| `AI_FACTORY_WORKTREE_TOTAL_MAX_BYTES` | 全部托管 worktree 总预算（默认 10 GiB） |
+| `AI_FACTORY_WORKTREE_ROOT` | 可选托管根目录；默认使用源仓库外的 sibling 根目录 |
+| `AI_FACTORY_AGENT_NO_PROGRESS_TIMEOUT_MS` | Agent 无进展超时（默认 180 秒） |
+| `AI_FACTORY_VERIFICATION_NO_PROGRESS_TIMEOUT_MS` | 验证无进展超时（默认 300 秒） |
+| `AI_FACTORY_SHUTDOWN_TIMEOUT_MS` | 优雅关闭硬截止（默认 15 秒） |
+| `AI_FACTORY_PROMPT_FILE_MAX_AGE_MS` | 临时 prompt 文件最大保留期 |
 | `AI_FACTORY_E2E_MYSQL_DATABASE` | 浏览器 E2E 专用库，名称必须以 `_e2e` 结尾 |
 | `GH_TOKEN` / `GITHUB_TOKEN` | GitHub API 访问令牌 |
 
@@ -395,7 +482,7 @@ npm run test:watch  # 监听模式
 
 ## Agent CLI 调用关键信息
 
-### Claude Code
+### Claude Code（显式可选 Provider）
 ```bash
 # 非交互式调用
 claude -p --output-format json --max-turns 50 --permission-mode auto
@@ -411,10 +498,13 @@ claude -p --output-format json --max-turns 50 --permission-mode auto
 - Token 输入统计包含普通输入、cache creation 和 cache read
 ```
 
-### Codex
+### Codex（A/B/C 默认 Provider）
 ```bash
-# 非交互式调用
-cat prompt.txt | codex exec --json --ephemeral --sandbox read-only -
+# A：快速主力，写任务工作区
+cat prompt.txt | codex exec --json --ephemeral --model gpt-5.6-sol --config model_reasoning_effort="xhigh" --config service_tier="fast" --sandbox workspace-write -
+
+# B/C：标准速度、独立只读 reviewer
+cat prompt.txt | codex exec --json --ephemeral --model gpt-5.6-terra --config model_reasoning_effort="xhigh" --config service_tier="default" --sandbox read-only -
 
 # 输出格式
 {"type":"thread.started","thread_id":"..."}
@@ -424,14 +514,15 @@ cat prompt.txt | codex exec --json --ephemeral --sandbox read-only -
 # 关键点
 - 从 stdin 读取 prompt，使用临时会话避免污染用户会话
 - reviewer 使用 `read-only`，执行者使用 `workspace-write`
+- A/B/C 都使用独立 ephemeral 调用，不能跨角色复用会话
 - 逐行解析 JSONL，提取最后一条 `agent_message`、精确 Token 和 thread ID
 - `error`、`turn.failed` 或没有最终消息都视为失败，不能伪装成成功审查
 ```
 
-### CodeWhale
+### CodeWhale（显式可选 Provider）
 ```bash
 # 非交互式调用
-codewhale --model deepseek-v4-pro --sandbox-mode read-only exec --auto --output-format stream-json "<prompt>"
+codewhale --model deepseek-v4-flash --sandbox-mode read-only exec --auto --output-format stream-json "<prompt>"
 
 # 关键点
 - 短 prompt 使用 argv；超过 Windows 命令行限制时写入目标仓库 `.git/ai-factory-prompts/` 的 UTF-8 文件，再传递只读文件指令
@@ -475,7 +566,7 @@ codewhale --model deepseek-v4-pro --sandbox-mode read-only exec --auto --output-
 - 所有错误有用户反馈（ElMessage）
 - 所有表单有验证提示
 
-### 6. 测试覆盖
+### 6. 测试覆盖（V5.2 当时基线）
 - 后端：190 个测试（状态机、路由、适配器、调用监控、真实子进程树、临时 Git 仓库、工具函数）
 - 前端：60 个单元测试
 - 浏览器：7 个隔离 E2E，用唯一任务夹具并按 ID 清理
@@ -577,8 +668,8 @@ codewhale --model deepseek-v4-pro --sandbox-mode read-only exec --auto --output-
 
 ## 真实 A/B/C 闭环验收（2026-07-15）
 
-- 控制面任务：Task 13；目标仓库：`D:\WorkSpace\github\zay-test-spring-boot`
-- Agent：A=Claude Code + DeepSeek V4 Pro，B=Codex + GPT-5.5，C=CodeWhale + DeepSeek V4 Pro
+- 控制面任务：Task 13；目标仓库：`zay-test-spring-boot`
+- 历史 Agent 配置：A=Claude Code + DeepSeek V4 Pro，B=Codex + GPT-5.5，C=CodeWhale + DeepSeek V4 Pro（仅记录 2026-07-15 Task 13 的真实事实，不是当前新库默认值）
 - 严格分支：`ai-task/13`，base `1ed7f5b`，最终 commit `1ecf1e3`（`feat: add time zone conversion API`）
 - 交付：`GET /api/v1/time/convert`、DTO、固定安全错误、精确安全放行、文档、JUnit 4.13.2
 - 独立验收：聚焦 profile 81 tests passed；B/C 最终均为零 issue；控制面提交后工作区干净并由人工验收进入 `completed`
@@ -587,34 +678,49 @@ codewhale --model deepseek-v4-pro --sandbox-mode read-only exec --auto --output-
 
 ## 后续值得迭代
 
+本节保留既有 backlog 线索；正式优先级、依赖、量化验收和 no-go 统一见 [产品与工程路线图](docs/PRODUCT-ROADMAP.md)，冲突时以后者为准。
+
+### P1 中期工程闭环（2026-08-14）
+
+- [x] P1-01：正规化追加式任务历史、内容寻址 artifact、完整 revision/tombstone payload 离线复算与 fold、同事务导出快照、schema v3 防 history 降级、篡改检测、保留/GC 和摘要 benchmark
+- [x] P1-02：reviewer-only retry、稳定 fingerprint、问题生命周期、adopted 证据与效率指标
+- [x] P1-03：Verification 基线差分、可离线复算比较、actor/scope/reason/expiry waiver、路径前置门禁、规范化源仓库 Profile 身份与 worktree detection/execution cwd 分离，以及 checkpoint/人工验收时对当前 Profile 的事务内复算
+- [x] P1-04：脱敏结构化日志、全链 correlation、成本/队列/恢复指标、SLO/持久告警和 health/readiness 分离
+- [x] P1-05：事务化 import、中断 DDL 可恢复迁移、checksum/锁、N-2、一致性 SQL/CAS 备份、非覆盖恢复和数据保留策略
+- [x] P1-06：版本化风险策略、创建/admission/实际写后重评估、高风险在 reviewer 前原子降级人工、无隐式授权模板和治理 UI
+- [x] P1-07：显式可选 worktree、同项目隔离、创建与清理崩溃窗口恢复、cleanup/admission/recovery 共用项目锁、活跃 writer 门禁，以及启动/周期 run-recovery 后同轮二次收敛、精确清理和磁盘预算
+
+以上勾选仅表示工程实现和本地门禁通过。≥98% 成功率、人工决策/模型调用/模板耗时降幅、95% 故障根因覆盖和月度生产等价 RPO/RTO 仍需真实样本，P1 产品总验收保持 `in_progress`；详见 [P1 验收报告](docs/P1-ACCEPTANCE-REPORT.md)。
+
 ### P1 - 闭环质量
-- [ ] 采纳项可追踪验证：把 issue ID 关联到后续 diff、验证结果和 reviewer 复核结论
+- [x] 采纳项可追踪验证：issue fingerprint 关联后续执行版本、验证与 reviewer 复核证据
 - [ ] Run Detail 增强：按 run/iteration 查看 diff、未跟踪文件和结构化验证输出
-- [ ] Verification Profile 前端编辑器：命令、required、timeout 和项目模板
+- [x] Verification Profile 前端编辑器：命令、required、timeout 与 Maven/Gradle/.NET 自动检测
 - [x] 明确授权测试仓库中的真 A/B/C smoke（Task 13，2026-07-15）
-- [ ] reviewer-only retry：格式或传输失败时只重试失败 reviewer，不让 A 空跑、不重复项目验证
-- [ ] 跨 reviewer 根因合并：用稳定 fingerprint 合并 B/C 重复 issue，一次人工裁决同时保留全部来源与审计记录
-- [ ] 方案收敛遥测：按根因跟踪 open/resolved/reopened，减少已解决意见在完整自包含方案中的重复往返
-- [ ] 基线差分/waiver：区分本次回归、先存失败和交互式阻塞，并保留可审计证据
-- [ ] 结构化路径策略：任务级 allow/deny path gate，不能只依赖 prompt 和 reviewer
-- [ ] Windows Job Object/等价 containment + no-progress heartbeat timeout
+- [x] reviewer-only retry：格式或传输失败只重试失败 reviewer，不让 A 空跑、不重复项目验证
+- [x] 跨 reviewer 根因合并：稳定 fingerprint 保留 B/C 来源与人工裁决
+- [x] 问题生命周期：`open/resolved/reopened/waived` 与结构化解决证据
+- [x] 基线差分，以及 actor/scope/reason/expiry waiver；过期或 profile 变化 fail-closed
+- [x] 结构化路径策略：任务级 allow/deny，deny 优先并在 reviewer 前阻断
+- [x] Windows 原生 Job Object/ACL containment、独立 no-progress timeout 和 100 轮 stop/timeout/shutdown 混沌
 - [x] active invocation spans：按 task/run/iteration 记录来源角色、目标角色、阶段、字符、字节、Token、耗时和状态
 
 ### P2 - 操作效率
 - [ ] 失败、等待人工决策和待验收的桌面通知
-- [ ] 任务模板与审批策略（按风险、目录、severity 配置）
-- [ ] 多项目队列和历史成功率/耗时/Token 趋势
-- [ ] 可选 worktree 模式，仅用于同项目并行和高风险自动任务
+- [x] 任务模板与风险策略（按仓库、路径、变更规模、验证覆盖和预算配置；高风险强制人工）
+- [ ] 多项目队列和长期成功率/耗时/Token 趋势（分任务/模型/Provider/阶段的查询与 SLO 已实现，长期样本未形成）
+- [x] 可选 worktree 模式，仅用于同项目并行、高风险自动任务和现场保留，默认仍为严格分支
 
 ### P3 - 扩展性
-- [ ] 多实例部署时将进程内租约升级为数据库租约
+- [x] task/project 数据库持久 lease、heartbeat、expiry takeover 与 BIGINT fencing（当前仍按本地单实例产品边界交付）
+- [ ] 多实例产品化所需 RBAC、secret 管理和持续 split-brain 混沌
 - [ ] 国际化支持（确有多语言用户后再引入）
 
 ## 测试状态
 
 ### 后端测试
 - 测试框架：node:test + tsx
-- 测试数量：190 个
+- 测试数量：400 个
 - 覆盖模块：
   - Agent 生命周期：重试、任务级停止、完整子进程树终止
   - Orchestrator：收敛、人工暂停、项目租约、证据与安全命令执行
@@ -625,19 +731,29 @@ codewhale --model deepseek-v4-pro --sandbox-mode read-only exec --auto --output-
 
 ### 前端测试
 - 单元测试框架：Vitest + happy-dom
-- 测试数量：60 个
+- 测试数量：83 个
 - 覆盖模块：
-  - format.ts（时间、数字格式化）：8 个
-  - status.ts（状态标签、类型，含 awaiting_acceptance/approved/failed）：9 个
+  - format.ts（时间、数字格式化）：9 个
+  - status.ts（状态标签、类型，含 awaiting_acceptance/approved/failed）：8 个
   - ReviewPanel（审查面板、决策状态、comment 输入）：11 个
   - TaskTimeline（时间线）：8 个
   - PlanDiff（方案对比）：9 个
-  - useTaskApi（API composable）：15 个
+  - useTaskApi（API composable）：16 个
+  - ExecutionProcessPanel（执行证据与 invocation 展示）：5 个
+  - AgentConfigPanel（任务级配置继承）：1 个
 - E2E 框架：Playwright
 - 测试文件：`frontend/e2e/v5-task-flow.spec.ts`
-- 测试数量：8 个
-- 覆盖：页面加载、任务创建、状态动作、聊天输入、移动端主从导航、精确删除、设置/健康检查、动态限制与任务监控
+- 测试数量：9 个
+- 覆盖：页面加载、任务创建、状态动作、聊天输入、移动端主从导航、精确删除、设置/健康检查、动态限制与任务监控、导入授权降权
 - 数据隔离：专用 `*_e2e` 数据库、专用端口、唯一任务夹具、按任务 ID 清理；共享服务与数据库固定单 worker 串行运行
+
+### P1 数据与集成门禁
+
+- 真实 MySQL + 临时 Git + 假 Codex 集成：17/17 passed
+- 可信内核：125/125 passed；policy coverage lines 95.82%、branches 93.23%、functions 96.94%
+- N-2：schema 13、14 均成功升级到 20
+- 任务摘要 benchmark：10,000 条消息 + 100 MiB artifact，50 samples，p95 5.6594 ms
+- 本机隔离恢复夹具：RPO 0.0000639 h、RTO 0.02573 min；不得表述为月度生产恢复结果
 
 ### Smoke 测试
 - 文件：根目录 Playwright 配置
@@ -693,12 +809,17 @@ codewhale --model deepseek-v4-pro --sandbox-mode read-only exec --auto --output-
 
 | 指标 | 值 |
 |------|----|
-| 后端测试 | 190 passed |
-| 前端测试 | 60 passed |
+| 后端测试 | 400 passed |
+| 前端测试 | 83 passed |
 | 后端 build | ✅ 通过 |
 | 前端 build | ✅ 通过 |
-| Lint errors | 0 |
-| E2E (isolated) | 8/8 passed |
+| E2E (isolated) | 9/9 passed |
+| Trusted-kernel | 125/125；policy coverage lines 95.82% / branches 93.23% / functions 96.94% |
+| MySQL + Git + fake Codex/P1 integration | 17/17 passed |
+| N-2 migration | schema 13、14 → 20 passed |
+| Task summary benchmark | 10,000 messages + 100 MiB artifact；50 samples；p95 5.6594 ms（本机合成负载） |
+| Isolated restore drill | RPO 0.0000639 h / RTO 0.02573 min（本机小型夹具） |
+| Windows containment chaos | 100/100 passed；p95 72.97ms / p99 79.51ms |
 | 任务状态数 | 9（planning → plan_ready → approved → executing → reviewing → awaiting_acceptance → completed / failed / cancelled） |
-| 数据库表 | 6（tasks, task_logs, task_runs, settings, verification_profiles, agent_invocations） |
-| API V1 端点 | 33（另有 `/api/health`） |
+| 数据库表 | 27 个业务/证据/运维表，另有 `schema_migrations` ledger |
+| API V1 端点 | 55（另有 `/api/health` 与 readiness） |

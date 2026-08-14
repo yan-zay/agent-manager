@@ -7,7 +7,7 @@
 
 ## 1. 版本概述
 
-V5 将系统从"GitHub Issue 驱动的工作流"转变为"AI 开发控制台"。核心是 A (Claude Code)、B (Codex)、C (CodeWhale) 三个 Agent 通过严格分支隔离 + 方案/执行双循环 + 人工决策点完成开发任务。
+V5 将系统从"GitHub Issue 驱动的工作流"转变为"AI 开发控制台"。核心是 A/B/C 三个可切换 Provider 和模型的协作角色，通过严格分支隔离 + 方案/执行双循环 + 人工决策点完成开发任务。当前新库默认由 Codex 承担三个角色：A 使用 `gpt-5.6-sol` / `xhigh` / `fast`，B/C 使用 `gpt-5.6-terra` / `xhigh` / `default`；Claude Code、CodeWhale 等仍可在全局或任务级配置中切换使用。
 
 V5.5 的重点是**把控制面做可靠**：完整进程生命周期、原子状态转换、持久化人工暂停、fail-closed 验证、可追溯证据、配置继承和隔离 E2E。
 
