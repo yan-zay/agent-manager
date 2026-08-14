@@ -51,7 +51,16 @@ export function parseNonNegativeInt(value: unknown, options: PositiveIntOptions)
 }
 
 export function getErrorStatus(err: unknown): number {
-  return err instanceof HttpError ? err.statusCode : 500
+  if (err instanceof HttpError) return err.statusCode
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'statusCode' in err &&
+    Number.isInteger((err as { statusCode: unknown }).statusCode)
+  ) {
+    return Number((err as { statusCode: unknown }).statusCode)
+  }
+  return 500
 }
 
 export function getErrorMessage(err: unknown): string {

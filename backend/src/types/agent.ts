@@ -20,10 +20,20 @@ export interface AgentConfig {
   endpoint: string
   /** 模型名称（可选） */
   model?: string
+  /** 推理强度（Codex 的 model_reasoning_effort） */
+  reasoningEffort?: string
+  /** 服务等级（Codex 的 service_tier） */
+  serviceTier?: string
   /** 最大轮次 */
   maxTurns?: number
   /** 超时时间（毫秒） */
   timeout?: number
+}
+
+/** Provider-specific runtime controls passed from global/task configuration. */
+export interface AgentRuntimeConfig {
+  reasoningEffort?: string
+  serviceTier?: string
 }
 
 /** Agent 执行选项 */
@@ -38,6 +48,10 @@ export interface AgentExecuteOptions {
   maxTurns?: number
   /** 超时时间（毫秒） */
   timeout?: number
+  /** 连续没有 stdout/stderr 进展时的独立超时（毫秒） */
+  noProgressTimeout?: number
+  /** 任务/服务取消信号；取消也必须中断 retry backoff */
+  signal?: AbortSignal
   /** 工作目录 */
   workingDirectory?: string
   /** 审查/探测模式：禁止 Agent 修改工作区 */
@@ -49,7 +63,19 @@ export interface AgentExecuteOptions {
     phase: string
     iteration?: number
     runId?: string
+    /** HTTP request correlation; inherited automatically when omitted. */
+    requestId?: string
     sourceRoles?: AgentRole[]
+  }
+  /** Internal correlation assigned after the durable invocation row is created. */
+  runtimeCorrelation?: {
+    invocationId?: string
+  }
+  /** Control-plane populated hard limits for one CLI attempt; callers must not supply these. */
+  resourceBudget?: {
+    maxOutputBytes: number
+    maxProcessRssBytes: number
+    rssPollIntervalMs: number
   }
 }
 
@@ -73,6 +99,11 @@ export interface AgentResult {
   usage?: {
     inputTokens: number
     outputTokens: number
+  }
+  /** Raw process measurements used by hard budgets; separate from provider token accounting. */
+  resourceUsage?: {
+    observedOutputBytes: number
+    peakProcessRssBytes: number
   }
 }
 
@@ -130,12 +161,18 @@ export interface AgentAdapter {
   readonly cliPath: string
   /** 模型名称 */
   readonly model?: string
+  /** 推理强度（Provider 支持时生效） */
+  readonly reasoningEffort?: string
+  /** 服务等级（Provider 支持时生效） */
+  readonly serviceTier?: string
   /** 是否可用 */
   isAvailable(): Promise<boolean>
   /** 停止所有活跃的子进程 */
   stop?(): void | Promise<void>
   /** 停止指定任务的子进程 */
   stopByTaskId?(taskId: string): void | Promise<void>
+  /** 已停止的旧 run 完全退出后，允许同一任务的显式新 run 创建新的取消域 */
+  clearTaskCancellation?(taskId: string): void
   /** 清理指定任务关联的 CLI 会话 */
   clearSession?(sessionId: string): void
 
