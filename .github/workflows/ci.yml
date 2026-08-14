@@ -94,7 +94,7 @@ jobs:
       - run: npm run test:e2e
       - name: Upload Playwright evidence
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-evidence
           path: |
@@ -130,7 +130,7 @@ jobs:
         run: npm run test:windows-chaos
       - name: Upload Windows containment evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-containment-chaos
           path: test-results/windows-containment-chaos.json
