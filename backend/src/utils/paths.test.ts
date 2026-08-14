@@ -10,51 +10,53 @@ import {
 } from './paths.js'
 
 test('isValidProjectPath', async t => {
-  await t.test('returns true for empty path (optional field)', () => {
-    assert.equal(isValidProjectPath(''), true)
-  })
+  const allowedRoot = mkdtempSync(join(tmpdir(), 'ai-factory-allowed-root-'))
+  const oldRoots = process.env.AI_FACTORY_PROJECT_ROOTS
+  process.env.AI_FACTORY_PROJECT_ROOTS = allowedRoot
+  try {
+    await t.test('returns true for empty path (optional field)', () => {
+      assert.equal(isValidProjectPath(''), true)
+    })
 
-  await t.test('returns true for path inside allowed root', () => {
-    assert.equal(isValidProjectPath('D:/WorkSpace/github/agent-manager'), true)
-  })
+    await t.test('returns true for path inside allowed root', () => {
+      assert.equal(isValidProjectPath(join(allowedRoot, 'agent-manager')), true)
+    })
 
-  await t.test('returns true for allowed root itself', () => {
-    assert.equal(isValidProjectPath('D:/WorkSpace/github'), true)
-  })
+    await t.test('returns true for allowed root itself', () => {
+      assert.equal(isValidProjectPath(allowedRoot), true)
+    })
 
-  await t.test('returns false for path outside all roots', () => {
-    assert.equal(isValidProjectPath('C:/Windows/System32'), false)
-  })
+    await t.test('returns false for path outside all roots', () => {
+      assert.equal(isValidProjectPath(`${allowedRoot}-outside`), false)
+    })
 
-  await t.test('returns false for path traversal escaping root', () => {
-    // D:/WorkSpace/github/../../etc resolves to D:/etc — outside roots
-    assert.equal(isValidProjectPath('D:/WorkSpace/github/../../etc/passwd'), false)
-  })
+    await t.test('returns false for path traversal escaping root', () => {
+      assert.equal(
+        isValidProjectPath(join(allowedRoot, '..', 'outside', 'passwd')),
+        false
+      )
+    })
 
-  // 关键边界：startsWith 会误匹配，path.relative 必须拒绝
-  await t.test('rejects prefix-similar path when root is specific', () => {
-    const oldRoots = process.env.AI_FACTORY_PROJECT_ROOTS
-    process.env.AI_FACTORY_PROJECT_ROOTS = 'D:/WorkSpace/github'
-    try {
-      // 旧 startsWith 实现会错误接受（"D:/WorkSpace/github-secret".startsWith("D:/WorkSpace/github")）
-      assert.equal(isValidProjectPath('D:/WorkSpace/github-secret'), false)
-      assert.equal(isValidProjectPath('D:/WorkSpace/github/agent-manager'), true)
-    } finally {
-      if (oldRoots === undefined) delete process.env.AI_FACTORY_PROJECT_ROOTS
-      else process.env.AI_FACTORY_PROJECT_ROOTS = oldRoots
-    }
-  })
+    // 关键边界：startsWith 会误匹配，path.relative 必须拒绝
+    await t.test('rejects prefix-similar path when root is specific', () => {
+      assert.equal(isValidProjectPath(`${allowedRoot}-secret`), false)
+      assert.equal(isValidProjectPath(join(allowedRoot, 'agent-manager')), true)
+    })
 
-  await t.test('getAllowedProjectRoots respects env var', () => {
-    const oldRoots = process.env.AI_FACTORY_PROJECT_ROOTS
-    process.env.AI_FACTORY_PROJECT_ROOTS = 'D:/a,D:/b, ,D:/c'
-    try {
-      assert.deepEqual(getAllowedProjectRoots(), ['D:/a', 'D:/b', 'D:/c'])
-    } finally {
-      if (oldRoots === undefined) delete process.env.AI_FACTORY_PROJECT_ROOTS
-      else process.env.AI_FACTORY_PROJECT_ROOTS = oldRoots
-    }
-  })
+    await t.test('getAllowedProjectRoots respects env var', () => {
+      const roots = [join(allowedRoot, 'a'), join(allowedRoot, 'b'), join(allowedRoot, 'c')]
+      process.env.AI_FACTORY_PROJECT_ROOTS = `${roots[0]},${roots[1]}, ,${roots[2]}`
+      try {
+        assert.deepEqual(getAllowedProjectRoots(), roots)
+      } finally {
+        process.env.AI_FACTORY_PROJECT_ROOTS = allowedRoot
+      }
+    })
+  } finally {
+    if (oldRoots === undefined) delete process.env.AI_FACTORY_PROJECT_ROOTS
+    else process.env.AI_FACTORY_PROJECT_ROOTS = oldRoots
+    rmSync(allowedRoot, { recursive: true, force: true })
+  }
 })
 
 test('canonicalizeProjectPath collapses slash, case, and filesystem aliases', () => {

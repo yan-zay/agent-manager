@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync
+} from 'fs'
+import { basename, dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { afterEach, describe, it } from 'node:test'
 import {
@@ -12,14 +21,17 @@ import {
 } from './task-worktree-service.js'
 
 const roots: string[] = []
+const aliases: string[] = []
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
 }
 
 function repo(): string {
-  const root = mkdtempSync(join(tmpdir(), 'ai-factory-worktree-'))
-  roots.push(root)
+  const container = mkdtempSync(join(tmpdir(), 'ai-factory-worktree-'))
+  roots.push(container)
+  const root = join(container, 'repository')
+  mkdirSync(root)
   git(root, ['init', '-b', 'main'])
   git(root, ['config', 'user.email', 'test@example.com'])
   git(root, ['config', 'user.name', 'test'])
@@ -29,7 +41,19 @@ function repo(): string {
   return root
 }
 
+function throughAliasedParent(source: string): string {
+  const parent = dirname(source)
+  const alias = `${parent}-alias`
+  symlinkSync(parent, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  aliases.push(alias)
+  return join(alias, basename(source))
+}
+
 afterEach(() => {
+  for (const alias of aliases.splice(0)) {
+    if (process.platform === 'win32') rmSync(alias, { force: true })
+    else unlinkSync(alias)
+  }
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -49,8 +73,8 @@ describe('task worktree isolation boundaries', () => {
     assert.equal(readFileSync(join(source, 'shared.txt'), 'utf8'), 'base\n')
   })
 
-  it('validates branch/base and rejects cleanup paths outside the exact managed target', () => {
-    const source = repo()
+  it('validates branch/base across filesystem aliases and rejects paths outside the exact managed target', () => {
+    const source = throughAliasedParent(repo())
     const worktree = join(getManagedWorktreeRoot(source), '201')
     const base = git(source, ['rev-parse', 'HEAD'])
     git(source, ['worktree', 'add', '-b', 'ai-task/201', worktree, base])

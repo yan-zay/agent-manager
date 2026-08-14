@@ -153,10 +153,40 @@ export function getManagedWorktreeRoot(sourceProjectPath: string): string {
 }
 
 function isPathInside(root: string, target: string): boolean {
-  const rel = relative(resolve(root), resolve(target))
+  const rel = relative(
+    canonicalizeManagedPath(root),
+    canonicalizeManagedPath(target)
+  )
   return Boolean(
     rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
   )
+}
+
+/**
+ * Resolve filesystem aliases for an exact cleanup boundary, including when the final target
+ * does not exist yet. Windows runners can expose an 8.3 short path through `tmpdir()` while
+ * `realpathSync.native()` returns the long spelling after Git creates the worktree. Resolving
+ * the nearest existing ancestor keeps both spellings on one filesystem identity without
+ * weakening the exact-child check below.
+ */
+function canonicalizeManagedPath(path: string): string {
+  const absolute = resolve(path)
+  let existingAncestor = absolute
+  while (!existsSync(existingAncestor)) {
+    const parent = dirname(existingAncestor)
+    if (parent === existingAncestor) break
+    existingAncestor = parent
+  }
+
+  let canonicalAncestor = existingAncestor
+  try {
+    canonicalAncestor = realpathSync.native(existingAncestor)
+  } catch {
+    // A deterministic absolute fallback is sufficient if even the filesystem root vanished.
+  }
+  const suffix = relative(existingAncestor, absolute)
+  const canonical = resolve(canonicalAncestor, suffix)
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical
 }
 
 function validateManagedTarget(
@@ -166,7 +196,10 @@ function validateManagedTarget(
 ): string {
   const root = getManagedWorktreeRoot(source)
   const expected = resolve(root, taskId)
-  if (resolve(target) !== expected || !isPathInside(root, target)) {
+  if (
+    canonicalizeManagedPath(target) !== canonicalizeManagedPath(expected) ||
+    !isPathInside(root, target)
+  ) {
     throw new UnsafeWorktreeCleanupError(
       'Worktree target is outside the exact managed task path'
     )

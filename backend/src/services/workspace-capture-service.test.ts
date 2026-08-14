@@ -8,6 +8,7 @@ import type { ExecutionVersion } from '../types/session.js'
 import { collectWorkspaceArtifacts } from './evidence-bundle-service.js'
 import { WorkspaceArtifactLimitError, workspaceArtifactPath } from './workspace-artifact-store.js'
 import { captureWorkspaceSnapshot } from './workspace-capture-service.js'
+import { getWorkspaceSnapshotManifestError } from './workspace-snapshot-service.js'
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim()
@@ -69,7 +70,16 @@ describe('workspace raw artifact capture', () => {
           runId: '8',
           maxArtifactBytes: 4 * 1024 * 1024
         })
-        assert.match(captured.snapshotId || '', /^sha256:[a-f0-9]{64}$/)
+        assert.match(
+          captured.snapshotId || '',
+          /^sha256:[a-f0-9]{64}$/,
+          [
+            ...captured.manifest.errors,
+            getWorkspaceSnapshotManifestError(captured.manifest)
+          ]
+            .filter(Boolean)
+            .join('; ') || 'workspace snapshot ID was not generated'
+        )
         assert.equal(captured.manifest.complete, true)
         assert.equal(captured.manifest.runId, '8')
         assert.equal(captured.manifest.ignoredPolicy.ignoredPathCount, 1)

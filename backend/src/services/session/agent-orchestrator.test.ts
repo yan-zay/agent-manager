@@ -1135,7 +1135,11 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
         assert.match(evidence.diff, /new evidence/)
         assert.deepEqual(evidence.untrackedFiles, ['untracked.txt'])
         assert.deepEqual(evidence.changedPaths, ['tracked.txt', 'untracked.txt'])
-        assert.match(evidence.workspaceSnapshotId || '', /^sha256:[a-f0-9]{64}$/)
+        assert.match(
+          evidence.workspaceSnapshotId || '',
+          /^sha256:[a-f0-9]{64}$/,
+          evidence.failureLog || 'workspace snapshot ID was not generated'
+        )
 
         const sameEvidence = await new TestableOrchestrator().testExtractEvidence('', project, base)
         assert.equal(sameEvidence.workspaceSnapshotId, evidence.workspaceSnapshotId)
@@ -1435,16 +1439,17 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
 
     it('prevents duplicate task runs and same-project execution', () => {
       const orch = new TestableOrchestrator()
-      orch.testClaim('1', 'execute', 'C:\\repo')
+      const projectPath = join(tmpdir(), 'agent-manager-active-project')
+      orch.testClaim('1', 'execute', projectPath)
 
       assert.throws(() => orch.testClaim('1', 'plan'), /already has an active run/)
       assert.throws(
-        () => orch.testClaim('2', 'execute', 'c:\\repo\\'),
+        () => orch.testClaim('2', 'execute', `${projectPath}/`),
         /Project already has an active task/
       )
 
       orch.testRelease('1')
-      assert.doesNotThrow(() => orch.testClaim('2', 'execute', 'C:\\repo'))
+      assert.doesNotThrow(() => orch.testClaim('2', 'execute', projectPath))
     })
   })
 

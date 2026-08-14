@@ -565,7 +565,9 @@ export class AgentConcurrencyGovernor {
             `Agent queue wait exceeded ${this.queueMaxWaitMs}ms`
           )
         }, this.queueMaxWaitMs)
-        waiter.timer.unref()
+        // A queued acquisition is live work whose returned promise must always settle. Keeping
+        // this timer referenced is important on Node 22: an unreferenced timer can let the event
+        // loop finish while a caller is still awaiting admission, leaving the promise pending.
         if (options.signal) {
           waiter.signal = options.signal
           waiter.onAbort = () => {
