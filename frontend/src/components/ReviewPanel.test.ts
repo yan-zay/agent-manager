@@ -2,6 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ReviewPanel from './ReviewPanel.vue'
 
+vi.mock('../services/control-session.js', () => ({
+  controlFetch: (input: RequestInfo | URL, init?: RequestInit) =>
+    fetch(input, {
+      headers: { 'Content-Type': 'application/json' },
+      ...init,
+    }),
+}))
+
 // Mock fetch
 const mockFetch = vi.fn()
 global.fetch = mockFetch
@@ -9,7 +17,8 @@ global.fetch = mockFetch
 const defaultProps = {
   codeReviews: [
     {
-      agent: 'B',
+      agent: 'B' as const,
+      version: 1,
       issues: [
         {
           severity: 'major' as const,
@@ -23,11 +32,14 @@ const defaultProps = {
           description: '命名不规范',
         },
       ],
+      suggestions: [],
       overallAssessment: '发现 2 个问题',
     },
     {
-      agent: 'C',
+      agent: 'C' as const,
+      version: 1,
       issues: [],
+      suggestions: [],
       overallAssessment: '没有发现重大问题',
     },
   ],
@@ -77,8 +89,8 @@ describe('ReviewPanel', () => {
 
   it('renders issues for each agent', () => {
     const wrapper = mountPanel()
-    expect(wrapper.text()).toContain('Codex')
-    expect(wrapper.text()).toContain('CodeWhale')
+    expect(wrapper.text()).toContain('Agent B')
+    expect(wrapper.text()).toContain('Agent C')
   })
 
   it('displays issue severity tags', () => {
@@ -108,7 +120,8 @@ describe('ReviewPanel', () => {
     const wrapper = mountPanel({
       codeReviews: [
         {
-          agent: 'B',
+          agent: 'B' as const,
+          version: 1,
           issues: [
             {
               severity: 'major' as const,
@@ -120,6 +133,7 @@ describe('ReviewPanel', () => {
               comment: '已修复',
             },
           ],
+          suggestions: [],
           overallAssessment: '发现 1 个问题',
         },
       ],
@@ -130,6 +144,90 @@ describe('ReviewPanel', () => {
     expect(wrapper.text()).toContain('已修复')
     // 不应该有操作按钮（已决策）
     expect(wrapper.findAll('button').find(b => b.text() === '采纳')).toBeFalsy()
+  })
+
+  it('shows merged reviewer sources and resolution evidence for a lifecycle issue', () => {
+    const wrapper = mountPanel({
+      codeReviews: [
+        {
+          id: 'review-2',
+          runId: 'run-2',
+          agent: 'B',
+          version: 2,
+          timestamp: new Date('2026-08-12T00:00:00Z'),
+          issues: [
+            {
+              id: 'issue-1',
+              fingerprint: 'issue:sha256:stable',
+              source: 'review' as const,
+              status: 'resolved' as const,
+              severity: 'major' as const,
+              description: '同一根因已经修复',
+              decision: 'adopted' as const,
+              sources: [
+                {
+                  source: 'review' as const,
+                  agent: 'B' as const,
+                  snapshotId: 'sha256:before',
+                  observedAt: '2026-08-11T00:00:00Z',
+                },
+                {
+                  source: 'review' as const,
+                  agent: 'C' as const,
+                  snapshotId: 'sha256:before',
+                  observedAt: '2026-08-11T00:00:00Z',
+                },
+              ],
+              resolutionEvidence: {
+                snapshotId: 'sha256:after-fix',
+                executionVersion: 2,
+                reviewerRoles: ['B' as const, 'C' as const],
+                resolvedAt: '2026-08-12T00:00:00Z',
+              },
+            },
+          ],
+          suggestions: [],
+          overallAssessment: '复核通过',
+        },
+      ],
+    })
+
+    expect(wrapper.text()).toContain('已解决')
+    expect(wrapper.text()).toContain('Reviewer B')
+    expect(wrapper.text()).toContain('Reviewer C')
+    expect(wrapper.text()).toContain('解决证据：执行版本 v2')
+    expect(wrapper.text()).toContain('snapshot sha256:after-fix')
+  })
+
+  it('marks invalidated snapshot reviews as audit-only and disables decisions', () => {
+    const wrapper = mountPanel({
+      codeReviews: [
+        {
+          id: 'stale-review',
+          runId: 'run-stale',
+          agent: 'C',
+          version: 1,
+          timestamp: new Date('2026-08-12T00:00:00Z'),
+          invalidatedAt: '2026-08-12T00:01:00Z',
+          invalidatedReason: '人工执行指导在审查期间发生变化',
+          issues: [
+            {
+              id: 'stale-issue',
+              source: 'review' as const,
+              status: 'open' as const,
+              severity: 'major' as const,
+              description: '旧快照问题',
+            },
+          ],
+          suggestions: [],
+          overallAssessment: '旧结论',
+        },
+      ],
+    })
+
+    expect(wrapper.text()).toContain('快照已失效')
+    expect(wrapper.text()).toContain('人工执行指导在审查期间发生变化')
+    expect(wrapper.findAll('button').find(button => button.text() === '采纳')).toBeFalsy()
   })
 
   it('calls review-decision API on adopt click + confirm', async () => {

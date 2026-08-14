@@ -7,6 +7,7 @@
 import { ref, onUnmounted } from 'vue'
 import { io, Socket } from 'socket.io-client'
 import type { TaskSession, ChatMessage } from '../types/task.js'
+import { initializeControlSession } from '../services/control-session.js'
 
 /**
  * 任务 WebSocket 组合式函数
@@ -35,6 +36,11 @@ export function useTaskWebSocket() {
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
       reconnectionAttempts: Infinity,
+      auth: callback => {
+        initializeControlSession()
+          .then(controlToken => callback({ controlToken }))
+          .catch(() => callback({}))
+      }
     })
 
     socket.value.on('connect', () => {

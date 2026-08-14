@@ -24,6 +24,7 @@ declare module 'vue' {
     ElCollapseTransition: typeof import('element-plus/es')['ElCollapseTransition']
     ElConfigProvider: typeof import('element-plus/es')['ElConfigProvider']
     ElContainer: typeof import('element-plus/es')['ElContainer']
+    ElDatePicker: typeof import('element-plus/es')['ElDatePicker']
     ElDescriptions: typeof import('element-plus/es')['ElDescriptions']
     ElDescriptionsItem: typeof import('element-plus/es')['ElDescriptionsItem']
     ElDialog: typeof import('element-plus/es')['ElDialog']
@@ -44,6 +45,7 @@ declare module 'vue' {
     ElRow: typeof import('element-plus/es')['ElRow']
     ElScrollbar: typeof import('element-plus/es')['ElScrollbar']
     ElSelect: typeof import('element-plus/es')['ElSelect']
+    ElSkeleton: typeof import('element-plus/es')['ElSkeleton']
     ElStatistic: typeof import('element-plus/es')['ElStatistic']
     ElSwitch: typeof import('element-plus/es')['ElSwitch']
     ElTable: typeof import('element-plus/es')['ElTable']
@@ -52,6 +54,8 @@ declare module 'vue' {
     ElTabs: typeof import('element-plus/es')['ElTabs']
     ElTag: typeof import('element-plus/es')['ElTag']
     ElTooltip: typeof import('element-plus/es')['ElTooltip']
+    ExecutionProcessPanel: typeof import('./components/ExecutionProcessPanel.vue')['default']
+    GovernancePolicyPanel: typeof import('./components/GovernancePolicyPanel.vue')['default']
     MessageList: typeof import('./components/MessageList.vue')['default']
     PlanDiff: typeof import('./components/PlanDiff.vue')['default']
     ReviewPanel: typeof import('./components/ReviewPanel.vue')['default']
@@ -63,6 +67,7 @@ declare module 'vue' {
     TaskList: typeof import('./components/TaskList.vue')['default']
     TaskTimeline: typeof import('./components/TaskTimeline.vue')['default']
     TokenCostTrend: typeof import('./components/TokenCostTrend.vue')['default']
+    VerificationProfileEditor: typeof import('./components/VerificationProfileEditor.vue')['default']
   }
   export interface GlobalDirectives {
     vLoading: typeof import('element-plus/es')['ElLoadingDirective']

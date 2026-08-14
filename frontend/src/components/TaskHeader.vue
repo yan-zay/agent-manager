@@ -12,9 +12,20 @@
         <el-tag v-if="task.isExecuting && task.currentAgent" type="primary" size="small">
           {{ getAgentLabel(task.currentAgent) }} 执行中
         </el-tag>
-        <el-tag v-if="task.autoExecute" type="info" size="small">自动执行</el-tag>
+        <el-tag
+          v-if="task.autoExecute"
+          type="danger"
+          effect="dark"
+          size="small"
+          title="高风险：跳过方案人工批准并持续执行到待验收、失败或取消"
+        >
+          无人值守 · 跳过方案审批
+        </el-tag>
         <el-tag v-if="task.ultracode" type="warning" size="small">Ultracode</el-tag>
         <el-tag v-if="task.workflow" type="success" size="small">Workflow</el-tag>
+        <el-tag v-if="task.workspaceMode === 'worktree'" type="info" size="small">
+          Worktree 隔离
+        </el-tag>
       </div>
     </div>
     <div class="chat-header-actions">
@@ -36,17 +47,22 @@
       >
         {{ task.status === 'reviewing' ? '取消任务' : '停止运行' }}
       </el-button>
-      <!-- 人工确认：只在 plan_ready 状态且有最终方案时可用 -->
+      <!-- 所有 plan_ready 任务都保留人工批准兜底；旧无人值守任务可能没有新版风险授权。 -->
       <el-button
+        v-if="!task.autoExecute || task.status === 'plan_ready'"
         type="success"
-        :disabled="task.status !== 'plan_ready' || !task.finalPlan || task.autoExecute"
+        :disabled="task.status !== 'plan_ready' || !task.finalPlan"
         @click="$emit('approve')"
       >
-        人工确认
+        {{ task.autoExecute ? '改为人工批准后执行' : '人工确认' }}
       </el-button>
-      <!-- 人工批准后开始；reviewing 状态用于完成决策后继续。 -->
+      <!-- 人工批准后开始；无人值守 plan_ready 用于异常恢复；reviewing 用于继续。 -->
       <el-button
-        v-if="task.status === 'approved' || task.status === 'reviewing'"
+        v-if="
+          task.status === 'approved' ||
+          task.status === 'reviewing' ||
+          (task.autoExecute && task.status === 'plan_ready')
+        "
         type="primary"
         :disabled="task.status === 'reviewing' && !canResumeReview"
         :title="
@@ -54,7 +70,13 @@
         "
         @click="$emit('execute')"
       >
-        {{ task.status === 'reviewing' ? '继续执行' : '开始执行' }}
+        {{
+          task.status === 'reviewing'
+            ? '继续执行'
+            : task.status === 'plan_ready'
+              ? '继续无人值守执行'
+              : '开始执行'
+        }}
       </el-button>
       <!-- 验收完成：awaiting_acceptance 状态时可用（人工最终确认） -->
       <el-button
@@ -96,6 +118,14 @@
       </el-button>
       <!-- 查看 Runs -->
       <el-button @click="$emit('viewRuns')"> 运行记录 </el-button>
+      <el-button
+        v-if="task.workspaceMode === 'worktree' && task.worktreePath"
+        type="warning"
+        :disabled="task.isExecuting || ['executing', 'reviewing'].includes(task.status)"
+        @click="$emit('cleanupWorktree')"
+      >
+        清理 Worktree
+      </el-button>
       <el-button
         type="danger"
         :disabled="task.isExecuting || task.status === 'reviewing'"
@@ -151,6 +181,7 @@ defineEmits<{
   commit: []
   rollback: []
   viewRuns: []
+  cleanupWorktree: []
 }>()
 </script>
 

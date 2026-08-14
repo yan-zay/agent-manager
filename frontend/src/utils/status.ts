@@ -49,9 +49,9 @@ export function getStatusLabel(status: TaskStatus): string {
  */
 export function getAgentLabel(agent: string): string {
   const map: Record<string, string> = {
-    A: 'Claude Code',
-    B: 'Codex',
-    C: 'CodeWhale',
+    A: 'Agent A',
+    B: 'Agent B',
+    C: 'Agent C',
     human: '人工',
     system: '系统',
   }

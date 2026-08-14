@@ -117,7 +117,7 @@
       <div class="message-avatar avatar-A">A</div>
       <div class="message-content">
         <div class="message-header">
-          <span class="message-role">A - Claude Code</span>
+          <span class="message-role">Agent A</span>
         </div>
         <div class="message-body">
           <div class="typing-indicator">
@@ -174,7 +174,7 @@ defineEmits<{
 // 配置 marked
 marked.setOptions({
   breaks: true,
-  gfm: true,
+  gfm: true
 })
 
 /**
@@ -221,10 +221,10 @@ function renderMarkdown(messageId: string, content: string): string {
         'del',
         'ins',
         'div',
-        'span',
+        'span'
       ],
       ALLOWED_ATTR: ['href', 'target', 'rel', 'src', 'alt', 'width', 'height', 'class', 'id'],
-      ALLOW_DATA_ATTR: false,
+      ALLOW_DATA_ATTR: false
     })
   } catch (e) {
     console.warn('[MessageList] Markdown parse failed, falling back to plain text:', e)
@@ -252,20 +252,23 @@ defineExpose({
     if (messagesContainer.value) {
       messagesContainer.value.scrollTo({
         top: messagesContainer.value.scrollHeight,
-        behavior: 'smooth',
+        behavior: 'smooth'
       })
     }
-  },
+  }
 })
 </script>
 
 <style scoped>
 .chat-messages {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 20px;
   padding-bottom: 40px;
   background: #f5f7fa;
+  scrollbar-gutter: stable;
 }
 
 .message-item {
@@ -353,7 +356,7 @@ defineExpose({
 }
 
 .content-collapsed {
-  max-height: 100px;
+  max-height: 220px;
   overflow: hidden;
   position: relative;
 }
