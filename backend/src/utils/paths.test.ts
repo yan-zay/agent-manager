@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import {
   canonicalizeProjectPath,
   isValidProjectPath,
@@ -32,7 +32,9 @@ test('isValidProjectPath', async t => {
 
     await t.test('returns false for path traversal escaping root', () => {
       assert.equal(
-        isValidProjectPath(join(allowedRoot, '..', 'outside', 'passwd')),
+        isValidProjectPath(
+          `${allowedRoot}${sep}..${sep}outside${sep}passwd`
+        ),
         false
       )
     })
@@ -43,8 +45,96 @@ test('isValidProjectPath', async t => {
       assert.equal(isValidProjectPath(join(allowedRoot, 'agent-manager')), true)
     })
 
+    await t.test('resolves filesystem aliases before authorizing missing descendants', () => {
+      const allowedAlias = `${allowedRoot}-alias`
+      const outsideRoot = mkdtempSync(join(tmpdir(), 'ai-factory-outside-root-'))
+      const escapeAlias = join(allowedRoot, 'escape')
+      try {
+        symlinkSync(
+          allowedRoot,
+          allowedAlias,
+          process.platform === 'win32' ? 'junction' : 'dir'
+        )
+        symlinkSync(
+          outsideRoot,
+          escapeAlias,
+          process.platform === 'win32' ? 'junction' : 'dir'
+        )
+
+        assert.equal(
+          isValidProjectPath(join(allowedAlias, 'future-project')),
+          true
+        )
+        assert.equal(
+          canonicalizeProjectPath(join(allowedAlias, 'future-project')),
+          canonicalizeProjectPath(join(allowedRoot, 'future-project'))
+        )
+        assert.equal(
+          isValidProjectPath(join(escapeAlias, 'future-project')),
+          false
+        )
+      } finally {
+        rmSync(allowedAlias, { force: true })
+        rmSync(escapeAlias, { force: true })
+        rmSync(outsideRoot, { recursive: true, force: true })
+      }
+    })
+
+    await t.test('rejects parent traversal before resolving a symlink prefix', () => {
+      const outsideRoot = mkdtempSync(join(tmpdir(), 'ai-factory-outside-root-'))
+      const escapeAlias = join(allowedRoot, 'escape-parent')
+      try {
+        symlinkSync(
+          outsideRoot,
+          escapeAlias,
+          process.platform === 'win32' ? 'junction' : 'dir'
+        )
+        const traversalPath = `${escapeAlias}${sep}..${sep}future-project`
+        assert.throws(
+          () => canonicalizeProjectPath(traversalPath),
+          /parent traversal components/
+        )
+        assert.equal(
+          isValidProjectPath(traversalPath),
+          false
+        )
+      } finally {
+        rmSync(escapeAlias, { force: true })
+        rmSync(outsideRoot, { recursive: true, force: true })
+      }
+    })
+
+    await t.test('rejects missing descendants below a dangling filesystem alias', () => {
+      const removedTarget = mkdtempSync(
+        join(tmpdir(), 'ai-factory-removed-target-')
+      )
+      const danglingAlias = join(allowedRoot, 'dangling')
+      try {
+        symlinkSync(
+          removedTarget,
+          danglingAlias,
+          process.platform === 'win32' ? 'junction' : 'dir'
+        )
+        rmSync(removedTarget, { recursive: true, force: true })
+        assert.throws(() =>
+          canonicalizeProjectPath(join(danglingAlias, 'future-project'))
+        )
+        assert.equal(
+          isValidProjectPath(join(danglingAlias, 'future-project')),
+          false
+        )
+      } finally {
+        rmSync(danglingAlias, { force: true })
+        rmSync(removedTarget, { recursive: true, force: true })
+      }
+    })
+
     await t.test('getAllowedProjectRoots respects env var', () => {
-      const roots = [join(allowedRoot, 'a'), join(allowedRoot, 'b'), join(allowedRoot, 'c')]
+      const roots = [
+        join(allowedRoot, 'a'),
+        join(allowedRoot, 'b'),
+        join(allowedRoot, 'c')
+      ]
       process.env.AI_FACTORY_PROJECT_ROOTS = `${roots[0]},${roots[1]}, ,${roots[2]}`
       try {
         assert.deepEqual(getAllowedProjectRoots(), roots)

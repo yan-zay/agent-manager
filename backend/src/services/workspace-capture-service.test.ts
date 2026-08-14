@@ -1,13 +1,29 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ExecutionVersion } from '../types/session.js'
 import { collectWorkspaceArtifacts } from './evidence-bundle-service.js'
-import { WorkspaceArtifactLimitError, workspaceArtifactPath } from './workspace-artifact-store.js'
-import { captureWorkspaceSnapshot } from './workspace-capture-service.js'
+import {
+  WorkspaceArtifactLimitError,
+  WorkspaceArtifactWriter,
+  workspaceArtifactPath
+} from './workspace-artifact-store.js'
+import {
+  captureWorkspaceSnapshot,
+  runGitArtifact,
+  runGitBytes
+} from './workspace-capture-service.js'
 import { getWorkspaceSnapshotManifestError } from './workspace-snapshot-service.js'
 
 function git(cwd: string, args: string[]): string {
@@ -28,7 +44,10 @@ function initializeRepository(prefix = 'ai-factory-capture-'): { root: string; b
 }
 
 async function withArtifactRoot<T>(fn: (artifactRoot: string) => Promise<T>): Promise<T> {
-  const artifactRoot = mkdtempSync(join(tmpdir(), 'ai-factory-artifacts-'))
+  const artifactContainer = mkdtempSync(join(tmpdir(), 'ai-factory-artifacts-'))
+  // Keep the actual CAS root absent until the first capture. This exercises the production
+  // startup path where writer initialization must finish before a fast Git child can emit output.
+  const artifactRoot = join(artifactContainer, 'nested', 'sha256')
   const previous = process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
   process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = artifactRoot
   try {
@@ -36,8 +55,15 @@ async function withArtifactRoot<T>(fn: (artifactRoot: string) => Promise<T>): Pr
   } finally {
     if (previous === undefined) delete process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
     else process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = previous
-    rmSync(artifactRoot, { recursive: true, force: true })
+    rmSync(artifactContainer, { recursive: true, force: true })
   }
+}
+
+function temporaryCaptureFiles(artifactRoot: string): string[] {
+  if (!existsSync(artifactRoot)) return []
+  return readdirSync(artifactRoot)
+    .filter(name => name.startsWith('.capture-') && name.endsWith('.tmp'))
+    .sort()
 }
 
 describe('workspace raw artifact capture', () => {
@@ -129,6 +155,116 @@ describe('workspace raw artifact capture', () => {
       } finally {
         rmSync(root, { recursive: true, force: true })
       }
+    })
+  })
+
+  it('drains spawn and output-limit failures without leaking temp artifacts', async () => {
+    await withArtifactRoot(async artifactRoot => {
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown) => unhandled.push(reason)
+      process.on('unhandledRejection', onUnhandled)
+      try {
+        await assert.rejects(
+          runGitArtifact(
+            artifactRoot,
+            ['--version'],
+            'application/octet-stream',
+            1024,
+            0,
+            join(artifactRoot, 'missing-git-executable')
+          ),
+          (error: unknown) =>
+            (error as NodeJS.ErrnoException).code === 'ENOENT'
+        )
+        assert.deepEqual(temporaryCaptureFiles(artifactRoot), [])
+
+        await assert.rejects(
+          runGitBytes(
+            join(artifactRoot, 'missing-working-directory'),
+            ['--version']
+          ),
+          (error: unknown) =>
+            (error as NodeJS.ErrnoException).code === 'ENOENT'
+        )
+        await assert.rejects(
+          runGitBytes(artifactRoot, ['--version'], 1),
+          /git structured output exceeded 1 bytes/
+        )
+
+        await assert.rejects(
+          runGitArtifact(
+            artifactRoot,
+            ['--version'],
+            'application/octet-stream',
+            1
+          ),
+          WorkspaceArtifactLimitError
+        )
+        await new Promise(resolve => setImmediate(resolve))
+      } finally {
+        process.removeListener('unhandledRejection', onUnhandled)
+      }
+      assert.deepEqual(unhandled, [])
+      assert.deepEqual(temporaryCaptureFiles(artifactRoot), [])
+    })
+  })
+
+  it('keeps finish failure cleanup retryable and preserves a committed artifact', async () => {
+    await withArtifactRoot(async artifactRoot => {
+      const failingPayload = Buffer.from('finish-failure')
+      const failingWriter = new WorkspaceArtifactWriter(
+        'application/octet-stream',
+        1024
+      )
+      await failingWriter.initialize()
+      await failingWriter.write(failingPayload)
+      const failingSha256 = createHash('sha256')
+        .update(failingPayload)
+        .digest('hex')
+      const blockedHashDirectory = join(
+        artifactRoot,
+        failingSha256.slice(0, 2)
+      )
+      writeFileSync(blockedHashDirectory, 'not a directory')
+
+      await assert.rejects(failingWriter.finish())
+      assert.equal(temporaryCaptureFiles(artifactRoot).length, 1)
+      await failingWriter.abort()
+      assert.deepEqual(temporaryCaptureFiles(artifactRoot), [])
+      rmSync(blockedHashDirectory, { force: true })
+
+      const closeFailingWriter = new WorkspaceArtifactWriter(
+        'application/octet-stream',
+        1024
+      )
+      await closeFailingWriter.initialize()
+      await closeFailingWriter.write(Buffer.from('close-failure'))
+      const internalHandle = (
+        closeFailingWriter as unknown as {
+          handle?: { close(): Promise<void> }
+        }
+      ).handle
+      assert.ok(internalHandle)
+      const originalClose = internalHandle.close.bind(internalHandle)
+      internalHandle.close = async () => {
+        throw new Error('injected close failure')
+      }
+      await assert.rejects(closeFailingWriter.abort(), /injected close failure/)
+      assert.deepEqual(temporaryCaptureFiles(artifactRoot), [])
+      internalHandle.close = originalClose
+      await closeFailingWriter.abort()
+
+      const successfulWriter = new WorkspaceArtifactWriter(
+        'application/octet-stream',
+        1024
+      )
+      await successfulWriter.initialize()
+      await successfulWriter.write(Buffer.from('committed'))
+      const stored = await successfulWriter.finish()
+      await successfulWriter.abort()
+      await successfulWriter.abort()
+      assert.equal(existsSync(stored.path), true)
+      assert.deepEqual(temporaryCaptureFiles(artifactRoot), [])
     })
   })
 

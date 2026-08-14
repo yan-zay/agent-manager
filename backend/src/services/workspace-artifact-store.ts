@@ -38,7 +38,8 @@ export class WorkspaceArtifactWriter {
   private bytes = 0
   private prefixBytes = 0
   private zeroBytes = 0
-  private finished = false
+  private state: 'idle' | 'active' | 'finishing' | 'failed' | 'finished' | 'aborting' | 'aborted' =
+    'idle'
 
   constructor(
     private readonly mediaType: WorkspaceArtifactRef['mediaType'],
@@ -49,12 +50,16 @@ export class WorkspaceArtifactWriter {
   }
 
   async initialize(): Promise<void> {
+    if (this.state !== 'idle') throw new Error('Workspace artifact writer is not idle')
     await mkdir(getWorkspaceArtifactRoot(), { recursive: true, mode: 0o700 })
     this.handle = await open(this.tempPath, 'wx', 0o600)
+    this.state = 'active'
   }
 
   async write(value: Buffer | Uint8Array): Promise<void> {
-    if (this.finished || !this.handle) throw new Error('Workspace artifact writer is not active')
+    if (this.state !== 'active' || !this.handle) {
+      throw new Error('Workspace artifact writer is not active')
+    }
     const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value)
     const nextBytes = this.bytes + chunk.length
     if (nextBytes > this.maxBytes) {
@@ -72,47 +77,83 @@ export class WorkspaceArtifactWriter {
   }
 
   async finish(): Promise<StoredWorkspaceArtifact & { prefix: Buffer; zeroBytes: number }> {
-    if (this.finished || !this.handle) throw new Error('Workspace artifact writer is not active')
-    this.finished = true
-    await this.handle.sync()
-    await this.handle.close()
-    this.handle = undefined
-    const sha256 = this.hash.digest('hex')
-    const destination = workspaceArtifactPath(sha256)
-    await mkdir(join(getWorkspaceArtifactRoot(), sha256.slice(0, 2)), {
-      recursive: true,
-      mode: 0o700
-    })
-    try {
-      await rename(this.tempPath, destination)
-    } catch (error: unknown) {
-      if (!existsSync(destination)) throw error
-      await rm(this.tempPath, { force: true })
-      const existing = await inspectWorkspaceArtifact(sha256, false)
-      if (existing.sizeBytes !== this.bytes) {
-        throw new Error(`Content-addressed artifact ${sha256} has an invalid existing size`, {
-          cause: error
-        })
-      }
+    if (this.state !== 'active' || !this.handle) {
+      throw new Error('Workspace artifact writer is not active')
     }
-    return {
-      sha256,
-      sizeBytes: this.bytes,
-      mediaType: this.mediaType,
-      path: destination,
-      prefix: Buffer.concat(this.chunksForPrefix),
-      zeroBytes: this.zeroBytes
+    this.state = 'finishing'
+    try {
+      await this.handle.sync()
+      await this.handle.close()
+      this.handle = undefined
+      const sha256 = this.hash.digest('hex')
+      const destination = workspaceArtifactPath(sha256)
+      await mkdir(join(getWorkspaceArtifactRoot(), sha256.slice(0, 2)), {
+        recursive: true,
+        mode: 0o700
+      })
+      try {
+        await rename(this.tempPath, destination)
+      } catch (error: unknown) {
+        if (!existsSync(destination)) throw error
+        await rm(this.tempPath, { force: true })
+        const existing = await inspectWorkspaceArtifact(sha256, false)
+        if (existing.sizeBytes !== this.bytes) {
+          throw new Error(`Content-addressed artifact ${sha256} has an invalid existing size`, {
+            cause: error
+          })
+        }
+      }
+      const result = {
+        sha256,
+        sizeBytes: this.bytes,
+        mediaType: this.mediaType,
+        path: destination,
+        prefix: Buffer.concat(this.chunksForPrefix),
+        zeroBytes: this.zeroBytes
+      }
+      this.state = 'finished'
+      return result
+    } catch (error) {
+      // The caller can still abort after sync, close, directory creation, rename, or validation
+      // fails. In particular, a closed handle does not prevent removing the temp pathname.
+      this.state = 'failed'
+      throw error
     }
   }
 
   async abort(): Promise<void> {
-    if (this.finished) return
-    this.finished = true
+    if (this.state === 'finished' || this.state === 'aborted') return
+    if (this.state === 'finishing' || this.state === 'aborting') {
+      throw new Error('Workspace artifact writer is already settling')
+    }
+    this.state = 'aborting'
+    const failures: unknown[] = []
     try {
-      await this.handle?.close()
-    } finally {
-      this.handle = undefined
-      await rm(this.tempPath, { force: true })
+      if (this.handle) {
+        try {
+          await this.handle.close()
+          this.handle = undefined
+        } catch (error) {
+          failures.push(error)
+        }
+      }
+      try {
+        await rm(this.tempPath, { force: true })
+      } catch (error) {
+        failures.push(error)
+      }
+      if (failures.length > 0) {
+        throw failures.length === 1
+          ? failures[0]
+          : new AggregateError(failures, 'Workspace artifact cleanup failed', {
+              cause: failures[0]
+            })
+      }
+      this.state = 'aborted'
+    } catch (error) {
+      // Keep cleanup retryable when close or unlink itself fails.
+      this.state = 'failed'
+      throw error
     }
   }
 }

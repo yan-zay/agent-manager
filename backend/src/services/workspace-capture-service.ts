@@ -75,78 +75,111 @@ async function collectBounded(
   return Buffer.concat(chunks)
 }
 
-async function runGitBytes(
+export async function runGitBytes(
   workingDirectory: string,
   args: string[],
-  maxBytes = STRUCTURED_GIT_OUTPUT_LIMIT
+  maxBytes = STRUCTURED_GIT_OUTPUT_LIMIT,
+  gitExecutable = 'git'
 ): Promise<Buffer> {
-  const child = spawn('git', args, {
-    cwd: workingDirectory,
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
-  const exitPromise = new Promise<number | null>((resolve, reject) => {
-    child.once('error', reject)
-    child.once('close', resolve)
-  })
-  const stderrPromise = collectBounded(child.stderr, 1024 * 1024, 'git stderr')
-  const timer = setTimeout(() => child.kill('SIGKILL'), GIT_TIMEOUT_MS)
-  timer.unref()
+  let child: ReturnType<typeof spawn> | undefined
+  let timer: NodeJS.Timeout | undefined
+  let processPromises: Promise<unknown>[] = []
   try {
-    const output = await collectBounded(child.stdout, maxBytes, 'git structured output')
-    const [code, stderr] = await Promise.all([
+    const spawned = spawn(gitExecutable, args, {
+      cwd: workingDirectory,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'] as const
+    })
+    child = spawned
+    const exitPromise = new Promise<number | null>((resolve, reject) => {
+      spawned.once('error', reject)
+      spawned.once('close', resolve)
+    })
+    const stdoutPromise = collectBounded(spawned.stdout, maxBytes, 'git structured output')
+    const stderrPromise = collectBounded(spawned.stderr, 1024 * 1024, 'git stderr')
+    const completionPromise = Promise.all([
+      stdoutPromise,
+      stderrPromise,
       exitPromise,
-      stderrPromise
-    ])
+    ] as const)
+    processPromises = [stdoutPromise, stderrPromise, exitPromise, completionPromise]
+    timer = setTimeout(() => spawned.kill('SIGKILL'), GIT_TIMEOUT_MS)
+    timer.unref()
+    const [output, stderr, code] = await completionPromise
     if (code !== 0) {
       throw new Error(`git ${args[0]} failed (${code}): ${stderr.toString('utf8').trim()}`)
     }
     return output
   } catch (error) {
-    child.kill('SIGKILL')
+    child?.kill('SIGKILL')
+    await Promise.allSettled(processPromises)
     throw error
   } finally {
-    clearTimeout(timer)
+    if (timer) clearTimeout(timer)
   }
 }
 
-async function runGitArtifact(
+export async function runGitArtifact(
   workingDirectory: string,
   args: string[],
   mediaType: WorkspaceArtifactRef['mediaType'],
   maxBytes: number,
-  prefixLimit = 0
+  prefixLimit = 0,
+  gitExecutable = 'git'
 ): Promise<StoredWorkspaceArtifact & { prefix: Buffer; zeroBytes: number }> {
-  const child = spawn('git', args, {
-    cwd: workingDirectory,
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
-  const exitPromise = new Promise<number | null>((resolve, reject) => {
-    child.once('error', reject)
-    child.once('close', resolve)
-  })
   const writer = new WorkspaceArtifactWriter(mediaType, maxBytes, prefixLimit)
+  // Prepare the consumer before starting Git. On fast POSIX runners Git can exit while the
+  // asynchronous CAS file open is still pending; attaching the stdout iterator afterwards can
+  // then observe an empty stream and make the first capture disagree with the stability recheck.
   await writer.initialize()
-  const stderrPromise = collectBounded(child.stderr, 1024 * 1024, 'git stderr')
-  const timer = setTimeout(() => child.kill('SIGKILL'), GIT_TIMEOUT_MS)
-  timer.unref()
+  let child: ReturnType<typeof spawn> | undefined
+  let timer: NodeJS.Timeout | undefined
+  let processPromises: Promise<unknown>[] = []
   try {
-    for await (const value of child.stdout) await writer.write(value as Buffer)
-    const [code, stderr] = await Promise.all([
-      exitPromise,
-      stderrPromise
-    ])
+    const spawned = spawn(gitExecutable, args, {
+      cwd: workingDirectory,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'] as const
+    })
+    child = spawned
+    const exitPromise = new Promise<number | null>((resolve, reject) => {
+      spawned.once('error', reject)
+      spawned.once('close', resolve)
+    })
+    const stdoutPromise = (async () => {
+      for await (const value of spawned.stdout) await writer.write(value as Buffer)
+    })()
+    const stderrPromise = collectBounded(spawned.stderr, 1024 * 1024, 'git stderr')
+    // Promise.all is created before yielding, so every process channel has a rejection handler
+    // from birth. The individual promises remain available for deterministic failure draining.
+    const completionPromise = Promise.all([
+      stdoutPromise,
+      stderrPromise,
+      exitPromise
+    ] as const)
+    processPromises = [stdoutPromise, stderrPromise, exitPromise, completionPromise]
+    timer = setTimeout(() => spawned.kill('SIGKILL'), GIT_TIMEOUT_MS)
+    timer.unref()
+    const [, stderr, code] = await completionPromise
     if (code !== 0) {
       throw new Error(`git ${args[0]} failed (${code}): ${stderr.toString('utf8').trim()}`)
     }
     return await writer.finish()
   } catch (error) {
-    child.kill('SIGKILL')
-    await writer.abort()
+    child?.kill('SIGKILL')
+    await Promise.allSettled(processPromises)
+    try {
+      await writer.abort()
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        'Git artifact capture failed and its temporary artifact could not be cleaned',
+        { cause: cleanupError }
+      )
+    }
     throw error
   } finally {
-    clearTimeout(timer)
+    if (timer) clearTimeout(timer)
   }
 }
 

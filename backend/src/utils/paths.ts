@@ -12,20 +12,51 @@ export const PATHS = {
 
 /**
  * Stable repository identity used by every database key and lock boundary.
- * Existing paths are resolved through symlinks/junctions; missing paths retain a deterministic
- * absolute fallback. Windows paths are case-insensitive, so their key is folded to lower case.
+ * Existing path components are resolved through symlinks/junctions one at a time. Missing
+ * descendants are appended only after their nearest existing ancestor has been resolved.
+ * Windows paths are case-insensitive, so their key is folded to lower case.
  */
 export function canonicalizeProjectPath(projectPath: string): string {
-  const resolved = path.resolve(projectPath)
-  let canonical = resolved
-  try {
-    canonical = fs.realpathSync.native(resolved)
-  } catch {
-    // Callers that require an existing repository validate existence separately. Keeping the
-    // fallback deterministic prevents spelling-only aliases from producing independent keys.
+  if (hasParentPathComponent(projectPath)) {
+    throw new Error('Project path must not contain parent traversal components')
   }
-  canonical = path.normalize(canonical)
+
+  const resolved = path.resolve(projectPath)
+  const root = path.parse(resolved).root
+  const segments = resolved
+    .slice(root.length)
+    .split(path.sep)
+    .filter(Boolean)
+
+  fs.lstatSync(root)
+  let lexicalPrefix = root
+  let canonicalPrefix = fs.realpathSync.native(root)
+  for (let index = 0; index < segments.length; index += 1) {
+    lexicalPrefix = path.join(lexicalPrefix, segments[index])
+    try {
+      // lstat observes a dangling symlink/junction itself instead of following it. realpath on
+      // every existing component then resolves all supported reparse points or fails closed.
+      fs.lstatSync(lexicalPrefix)
+    } catch (error) {
+      if (!isMissingPathError(error)) throw error
+      const suffix = segments.slice(index)
+      const canonical = path.normalize(path.resolve(canonicalPrefix, ...suffix))
+      return process.platform === 'win32' ? canonical.toLowerCase() : canonical
+    }
+    canonicalPrefix = fs.realpathSync.native(lexicalPrefix)
+  }
+
+  const canonical = path.normalize(canonicalPrefix)
   return process.platform === 'win32' ? canonical.toLowerCase() : canonical
+}
+
+function hasParentPathComponent(projectPath: string): boolean {
+  const withoutDrive = projectPath.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
+  return withoutDrive.split('/').some(component => component === '..')
+}
+
+function isMissingPathError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
 }
 
 /**
@@ -54,11 +85,16 @@ export function getAllowedProjectRoots(): string[] {
  */
 export function isValidProjectPath(projectPath?: string): boolean {
   if (!projectPath) return true // 可选字段
-  const resolved = canonicalizeProjectPath(projectPath)
-  return getAllowedProjectRoots().some(root => {
-    const normalizedRoot = canonicalizeProjectPath(root)
-    const rel = path.relative(normalizedRoot, resolved)
-    // rel 不以 '..' 开头且不是绝对路径 => resolved 在 root 内或就是 root
-    return !rel.startsWith('..') && !path.isAbsolute(rel)
-  })
+  if (hasParentPathComponent(projectPath)) return false
+  try {
+    const resolved = canonicalizeProjectPath(projectPath)
+    return getAllowedProjectRoots().some(root => {
+      const normalizedRoot = canonicalizeProjectPath(root)
+      const rel = path.relative(normalizedRoot, resolved)
+      // rel 不以 '..' 开头且不是绝对路径 => resolved 在 root 内或就是 root
+      return !rel.startsWith('..') && !path.isAbsolute(rel)
+    })
+  } catch {
+    return false
+  }
 }
