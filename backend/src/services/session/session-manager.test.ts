@@ -1,6 +1,12 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { isTerminalTaskRunStatus, SessionManager } from './session-manager.js'
+import { createHash } from 'node:crypto'
+import {
+  isExecutionAuthorizationCompatible,
+  isTerminalTaskRunStatus,
+  resolveEffectiveAgentConfig,
+  SessionManager
+} from './session-manager.js'
 
 class TestableSessionManager extends SessionManager {
   testSafeJsonParse<T>(value: unknown, fallback: T): T {
@@ -30,6 +36,8 @@ function createMockRow(overrides: Record<string, unknown> = {}): Record<string, 
     project_path: null,
     branch: 'main',
     base_commit: null,
+    path_policy: null,
+    verification_waiver: null,
     messages: '[]',
     plan_versions: '[]',
     final_plan: null,
@@ -53,6 +61,120 @@ describe('SessionManager production logic', () => {
       assert.equal(isTerminalTaskRunStatus('completed'), true)
       assert.equal(isTerminalTaskRunStatus('failed'), true)
       assert.equal(isTerminalTaskRunStatus('cancelled'), true)
+    })
+
+    it('binds execution authorization to both the policy and exact final plan', () => {
+      const planSha256 = createHash('sha256').update('final plan').digest('hex')
+      assert.equal(
+        isExecutionAuthorizationCompatible(
+          true,
+          {
+            authorization_type: 'direct_execution_plan_grant',
+            risk_acknowledged: true,
+            plan_sha256: planSha256
+          },
+          planSha256
+        ),
+        true
+      )
+      assert.equal(
+        isExecutionAuthorizationCompatible(
+          true,
+          {
+            authorization_type: 'direct_execution_consent',
+            risk_acknowledged: true,
+            plan_sha256: planSha256
+          },
+          planSha256
+        ),
+        false
+      )
+      assert.equal(
+        isExecutionAuthorizationCompatible(
+          true,
+          {
+            authorization_type: 'retry_execution',
+            risk_acknowledged: false,
+            plan_sha256: planSha256,
+            parent_authorization_type: 'direct_execution_plan_grant',
+            parent_risk_acknowledged: true,
+            parent_plan_sha256: planSha256
+          },
+          planSha256
+        ),
+        true
+      )
+      assert.equal(
+        isExecutionAuthorizationCompatible(
+          false,
+          {
+            authorization_type: 'plan_approval',
+            risk_acknowledged: false,
+            plan_sha256: 'different-plan'
+          },
+          planSha256
+        ),
+        false
+      )
+    })
+
+    it('enforces required/direct/continue/retry authorization policy as a complete matrix', () => {
+      const plan = createHash('sha256').update('current plan').digest('hex')
+      const directGrant = {
+        authorization_type: 'direct_execution_plan_grant',
+        risk_acknowledged: true,
+        plan_sha256: plan
+      }
+      const manualApproval = {
+        authorization_type: 'plan_approval',
+        risk_acknowledged: false,
+        plan_sha256: plan
+      }
+      const directContinuation = (authorizationType: 'continue_execution' | 'retry_execution') => ({
+        authorization_type: authorizationType,
+        risk_acknowledged: false,
+        plan_sha256: plan,
+        parent_authorization_type: 'direct_execution_plan_grant',
+        parent_risk_acknowledged: true,
+        parent_plan_sha256: plan
+      })
+
+      assert.equal(isExecutionAuthorizationCompatible(false, manualApproval, plan), true)
+      assert.equal(isExecutionAuthorizationCompatible(false, directGrant, plan), false)
+      assert.equal(
+        isExecutionAuthorizationCompatible(
+          false,
+          { ...manualApproval, authorization_type: 'continue_execution' },
+          plan
+        ),
+        true
+      )
+      assert.equal(isExecutionAuthorizationCompatible(true, directGrant, plan), true)
+      assert.equal(
+        isExecutionAuthorizationCompatible(true, { ...directGrant, risk_acknowledged: false }, plan),
+        false
+      )
+      assert.equal(isExecutionAuthorizationCompatible(true, manualApproval, plan), false)
+      assert.equal(
+        isExecutionAuthorizationCompatible(true, directContinuation('continue_execution'), plan),
+        true
+      )
+      assert.equal(
+        isExecutionAuthorizationCompatible(true, directContinuation('retry_execution'), plan),
+        true
+      )
+      assert.equal(
+        isExecutionAuthorizationCompatible(
+          true,
+          { ...directContinuation('retry_execution'), parent_plan_sha256: 'stale-plan' },
+          plan
+        ),
+        false
+      )
+      assert.equal(
+        isExecutionAuthorizationCompatible(false, { ...manualApproval, plan_sha256: 'stale-plan' }, plan),
+        false
+      )
     })
   })
 
@@ -227,6 +349,70 @@ describe('SessionManager production logic', () => {
 
       assert.equal(active.currentAgent, 'B')
       assert.equal(idle.currentAgent, null)
+
+      const explicitRole = manager.testRowToSession(
+        createMockRow({
+          messages: JSON.stringify([
+            {
+              id: '2',
+              role: 'system',
+              type: 'action',
+              content: 'C (Codex) 开始审查...',
+              timestamp: '2026-01-01'
+            }
+          ]),
+          active_run_count: 1
+        })
+      )
+      assert.equal(explicitRole.currentAgent, 'C')
+    })
+
+    it('hydrates task path policy and explicit verification waiver', () => {
+      const session = manager.testRowToSession(
+        createMockRow({
+          path_policy: JSON.stringify({ allow: ['src/**'], deny: ['src/secrets/**'] }),
+          verification_waiver: JSON.stringify({
+            id: 'waiver-1',
+            reason: '文档仓库没有可执行验证命令，采用人工验收。',
+            approvedBy: 'human',
+            actor: { type: 'human', label: 'local-user' },
+            approvedAt: '2026-08-12T10:00:00.000Z',
+            expiresAt: '2099-08-12T10:00:00.000Z',
+            scope: { kind: 'verification-coverage', profileSha256: 'f'.repeat(64) },
+            auditRequestId: 'request-1'
+          })
+        })
+      )
+      assert.deepEqual(session.pathPolicy, {
+        allow: ['src/**'],
+        deny: ['src/secrets/**']
+      })
+      assert.equal(session.verificationWaiver?.approvedBy, 'human')
+      assert.equal(
+        session.verificationWaiver?.approvedAt.toISOString(),
+        '2026-08-12T10:00:00.000Z'
+      )
+      assert.equal(
+        session.verificationWaiver?.expiresAt.toISOString(),
+        '2099-08-12T10:00:00.000Z'
+      )
+      assert.equal(session.verificationWaiver?.actor.label, 'local-user')
+    })
+
+    it('drops legacy verification waivers without actor, exact scope, and expiry', () => {
+      const session = manager.testRowToSession(
+        createMockRow({
+          verification_waiver: JSON.stringify({
+            id: 'legacy-waiver',
+            reason: 'legacy task waiver',
+            approvedBy: 'human',
+            approvedAt: '2026-08-12T10:00:00.000Z',
+            scope: 'task',
+            auditRequestId: 'legacy-request'
+          })
+        })
+      )
+      assert.equal(session.verificationWaiver, null)
     })
 
     it('uses global-inheriting defaults when task config is absent', () => {
@@ -237,6 +423,8 @@ describe('SessionManager production logic', () => {
         ['A', 'B', 'C']
       )
       assert.ok(session.agentConfig.every(config => config.inheritGlobal === true))
+      assert.ok(session.agentConfig.every(config => config.provider === 'codex'))
+      assert.ok(session.agentConfig.every(config => config.name === 'Codex'))
     })
 
     it('preserves persisted task-level configuration', () => {
@@ -293,6 +481,34 @@ describe('SessionManager production logic', () => {
       assert.equal(secondCompleted, true)
       releaseFirst?.()
       await first
+    })
+  })
+
+  describe('effective run configuration snapshot', () => {
+    it('resolves inherited and task-overridden roles without live setting ambiguity', () => {
+      const global = [
+        { role: 'A' as const, name: 'Codex', provider: 'codex' as const, cliPath: 'codex', model: 'gpt-5.6-sol', reasoningEffort: 'xhigh', serviceTier: 'fast', enabled: true },
+        { role: 'B' as const, name: 'Codex', provider: 'codex' as const, cliPath: 'codex', model: 'gpt-5.6-terra', reasoningEffort: 'xhigh', serviceTier: 'default', enabled: true },
+        { role: 'C' as const, name: 'Codex', provider: 'codex' as const, cliPath: 'codex', model: 'gpt-5.6-terra', reasoningEffort: 'xhigh', serviceTier: 'default', enabled: true }
+      ]
+      const effective = resolveEffectiveAgentConfig(
+        global,
+        [
+          { role: 'A', name: 'historical', provider: 'codex', enabled: true, inheritGlobal: true },
+          { role: 'B', name: 'Task reviewer', provider: 'codewhale', enabled: true, inheritGlobal: false, model: 'review-model' },
+          { role: 'C', name: 'historical', provider: 'codex', enabled: true, inheritGlobal: true }
+        ],
+        'execute'
+      )
+      assert.deepEqual(
+        effective.map(entry => ({ role: entry.role, model: entry.model, source: entry.source, readOnly: entry.readOnly })),
+        [
+          { role: 'A', model: 'gpt-5.6-sol', source: 'global', readOnly: false },
+          { role: 'B', model: 'review-model', source: 'task', readOnly: true },
+          { role: 'C', model: 'gpt-5.6-terra', source: 'global', readOnly: true }
+        ]
+      )
+      assert.equal(effective[1].cliPath, 'codewhale')
     })
   })
 })

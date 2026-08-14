@@ -3,11 +3,14 @@ import assert from 'node:assert/strict'
 import {
   buildTaskChatPrompt,
   canStartExecutionFromStatus,
+  canStartTaskExecution,
   EXECUTION_START_STATUSES,
   getReviewResumeState,
+  getTaskPathPolicyValidationError,
   isValidRetryMode,
   isValidStatus,
   isValidTaskId,
+  normalizeImportedTaskData,
   VALID_RETRY_MODES,
   VALID_STATUSES,
   validateCreateTaskBody,
@@ -83,6 +86,13 @@ describe('Tasks route production validation', () => {
         assert.equal(canStartExecutionFromStatus(status), false)
       }
     })
+
+    it('allows only unattended tasks to recover directly from plan_ready', () => {
+      assert.equal(canStartTaskExecution({ status: 'plan_ready', autoExecute: true }), true)
+      assert.equal(canStartTaskExecution({ status: 'plan_ready', autoExecute: false }), false)
+      assert.equal(canStartTaskExecution({ status: 'approved', autoExecute: false }), true)
+      assert.equal(canStartTaskExecution({ status: 'completed', autoExecute: true }), false)
+    })
   })
 
   describe('create task body validation', () => {
@@ -104,6 +114,111 @@ describe('Tasks route production validation', () => {
       assert.match(
         validateCreateTaskBody({ name: 'task', requirement: 'x', autoExecute: true }) || '',
         /projectPath/
+      )
+      assert.match(
+        validateCreateTaskBody({
+          name: 'task',
+          requirement: 'x',
+          projectPath: 'D:/projects/demo',
+          autoExecute: true
+        }) || '',
+        /directExecutionRiskAccepted=true/
+      )
+      assert.equal(
+        validateCreateTaskBody({
+          name: 'task',
+          requirement: 'x',
+          projectPath: 'D:/projects/demo',
+          autoExecute: true,
+          directExecutionRiskAccepted: true,
+          riskContext: {
+            expectedPaths: ['src/**'],
+            expectedChangedFiles: 5,
+            expectedChangedBytes: 5000
+          }
+        }),
+        null
+      )
+      assert.equal(
+        validateCreateTaskBody({
+          name: 'task',
+          requirement: 'x',
+          projectPath: 'D:/repo',
+          pathPolicy: { allow: ['src/**'], deny: ['src/secrets/**'] },
+          verificationWaiver: {
+            reason: '该项目没有可执行验证命令，采用人工验收。',
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+          }
+        }),
+        null
+      )
+      assert.match(
+        validateCreateTaskBody({
+          name: 'task',
+          requirement: 'x',
+          verificationWaiver: { reason: 'too short' }
+        }) || '',
+        /between 10 and 1000/
+      )
+      assert.match(
+        validateCreateTaskBody({
+          name: 'task',
+          requirement: 'x',
+          projectPath: 'D:/repo',
+          verificationWaiver: {
+            reason: '该项目没有可执行验证命令，采用人工验收。',
+            expiresAt: new Date(Date.now() - 1000).toISOString()
+          }
+        }) || '',
+        /future ISO timestamp within 30 days/
+      )
+      assert.match(
+        validateCreateTaskBody({
+          name: 'task',
+          requirement: 'x',
+          projectPath: 'D:/repo',
+          verificationWaiver: {
+            reason: '该项目没有可执行验证命令，采用人工验收。',
+            expiresAt: new Date(Date.now() + 31 * 24 * 60 * 60 * 1000).toISOString()
+          }
+        }) || '',
+        /future ISO timestamp within 30 days/
+      )
+    })
+
+    it('rejects absolute and parent-traversing path policy patterns', () => {
+      assert.equal(
+        getTaskPathPolicyValidationError({ allow: ['src/**'], deny: ['generated/**'] }),
+        null
+      )
+      assert.match(
+        getTaskPathPolicyValidationError({ allow: ['../outside/**'], deny: [] }) || '',
+        /repository-relative/
+      )
+      assert.match(
+        getTaskPathPolicyValidationError({ allow: ['C:/outside/**'], deny: [] }) || '',
+        /repository-relative/
+      )
+    })
+
+    it('requires no risk acknowledgement for ordinary tasks and strips imported authorization', () => {
+      assert.equal(validateCreateTaskBody({ name: 'task', requirement: 'x' }), null)
+      assert.deepEqual(
+        normalizeImportedTaskData({
+          name: 'imported',
+          requirement: 'historical task',
+          autoExecute: true,
+          directExecutionRiskAccepted: true,
+          verificationWaiver: {
+            reason: 'historical waiver cannot authorize this import',
+            expiresAt: '2099-08-13T00:00:00.000Z'
+          }
+        }),
+        {
+          name: 'imported',
+          requirement: 'historical task',
+          autoExecute: false
+        }
       )
     })
   })
@@ -234,5 +349,31 @@ describe('Tasks route review resume gate', () => {
       result.unresolved.map(item => item.decision),
       ['deferred', undefined]
     )
+  })
+
+  it('ignores reviewer evidence invalidated by a changed snapshot or guidance', () => {
+    const result = getReviewResumeState(
+      {
+        codeReviews: [
+          {
+            id: 'stale',
+            runId: '13',
+            workspaceSnapshotId: 'sha256:old',
+            invalidatedAt: new Date(),
+            invalidatedReason: 'workspace snapshot changed',
+            agent: 'C',
+            version: 1,
+            issues: [issue()],
+            suggestions: [],
+            overallAssessment: '',
+            timestamp: new Date(),
+          },
+        ],
+      },
+      [{ id: '13', runType: 'execute', status: 'paused' }]
+    )
+
+    assert.equal(result.currentIssues.length, 0)
+    assert.equal(result.unresolved.length, 0)
   })
 })

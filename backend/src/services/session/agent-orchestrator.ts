@@ -8,31 +8,73 @@
  */
 
 import { EventEmitter } from 'events'
-import { execFile, execFileSync, type ChildProcess } from 'child_process'
-import { randomUUID } from 'crypto'
 import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
 import { homedir } from 'os'
 import { isAbsolute, join, relative, resolve } from 'path'
-import { SessionManager, sessionManager } from './session-manager.js'
+import {
+  DirectExecutionConsentRequiredError,
+  SessionManager,
+  sessionManager
+} from './session-manager.js'
 import type { AgentAdapter, AgentExecuteOptions } from '../../types/agent.js'
-import type { TaskSession, CodeReview, CodeIssue, VerificationResult } from '../../types/session.js'
+import type {
+  TaskSession,
+  CodeReview,
+  CodeIssue,
+  VerificationFailureKind,
+  VerificationResult
+} from '../../types/session.js'
 import { parseArgvCommand } from '../../utils/command-parser.js'
-import { terminateProcessTree } from '../../utils/process-tree.js'
-import { getContentLimits } from '../content-limit-service.js'
+import { ProcessSupervisor, SupervisedProcessError } from '../process-supervisor.js'
+import { getRuntimeResourceLimits } from '../resource-governor.js'
+import { DEFAULT_ITERATION_CONFIG, type IterationConfig } from '../iteration-config-service.js'
+import {
+  canInvokeReviewersAfterPathGate,
+  getPathPolicyViolations
+} from '../execution-policy-service.js'
+import {
+  computeVerificationWaiverSha256,
+  evaluateVerificationGate
+} from '../verification-gate.js'
+import {
+  bindBaselineVerificationResults,
+  buildVerificationProfileSnapshot,
+  compareVerificationResults,
+  computeVerificationBaselineSha256,
+  getVerificationProfileProjectPath,
+  loadVerificationBaseline,
+  resolveVerificationProfile,
+  saveVerificationBaseline,
+  type VerificationProfileSnapshot
+} from '../verification-baseline-service.js'
+import { evaluateAcceptanceEvidence } from '../acceptance-gate.js'
+import { estimateModelCostUsd } from '../agent-invocation-service.js'
+import { recordTaskWorkspaceArtifactUsage } from '../task-resource-budget-service.js'
+import {
+  getUnresolvedAdoptedIssues,
+  reconcileReviewerIssues,
+  reconcileVerificationIssues,
+  type ReviewerReviewDraft
+} from '../issue-lifecycle.js'
+import type { WorkspaceSnapshotManifest } from '../workspace-snapshot-service.js'
+import { captureWorkspaceSnapshot } from '../workspace-capture-service.js'
+import { evaluateObservedDirectExecutionRisk } from '../risk-policy-service.js'
+import {
+  logRuntimeError,
+  logRuntimeWarning
+} from '../observability/runtime-log.js'
 
 // ============================================================
 // 编排器配置
 // ============================================================
 
-export interface OrchestratorConfig {
+export interface OrchestratorConfig extends IterationConfig {
   minPlanIterations: number
-  maxPlanIterations: number
-  maxExecutionIterations: number
 }
 
 interface CodeReviewAttempt {
   role: 'B' | 'C'
-  status: 'success' | 'failed' | 'skipped'
+  status: 'success' | 'failed' | 'skipped' | 'stale'
   hasIssues: boolean
   issueCount: number
 }
@@ -45,6 +87,19 @@ interface StructuredReview {
 
 interface PlanReviewResult extends StructuredReview {
   role: 'B' | 'C'
+}
+
+interface WorkspaceEvidence {
+  diff: string
+  tests: string
+  changedFiles: string
+  changedPaths: string[]
+  untrackedFiles: string[]
+  testCommand: string
+  failureLog: string
+  headCommit?: string
+  workspaceSnapshotId?: string
+  workspaceSnapshotManifest?: WorkspaceSnapshotManifest
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -127,10 +182,22 @@ export function getPlanCompletenessError(
   return null
 }
 
+/**
+ * 无人值守任务是否应在方案阶段结束后直接进入开发。
+ *
+ * planConverged 被显式保留在签名中，用于强调产品约定：用户开启高风险开关后，
+ * 达到方案轮次上限但尚未收敛也会使用最新候选方案继续；关闭时始终等待人工批准。
+ */
+export function shouldStartDevelopmentAfterPlan(
+  autoExecute: boolean,
+  _planConverged: boolean
+): boolean {
+  return autoExecute
+}
+
 const DEFAULT_CONFIG: OrchestratorConfig = {
   minPlanIterations: 2,
-  maxPlanIterations: 5,
-  maxExecutionIterations: 3,
+  ...DEFAULT_ITERATION_CONFIG
 }
 
 // ============================================================
@@ -140,13 +207,20 @@ const DEFAULT_CONFIG: OrchestratorConfig = {
 export class AgentOrchestrator extends EventEmitter {
   private agents: Map<string, AgentAdapter> = new Map()
   private taskAgents = new Map<string, Map<string, { signature: string; agent: AgentAdapter }>>()
+  private taskAbortControllers = new Map<string, AbortController>()
   private config: OrchestratorConfig
   private readonly sessionStore: SessionManager
   private stopTasks: Set<string> = new Set()
   private activeRuns = new Map<string, { type: 'plan' | 'execute'; projectKey?: string }>()
   private activeProjects = new Map<string, string>()
-  private verificationProcesses = new Map<string, ChildProcess>()
+  private globalConfigurationUpdate = false
+  private taskConfigurationUpdates = new Set<string>()
   private verificationAborters = new Map<string, () => void>()
+  private readonly verificationSupervisor = new ProcessSupervisor('VerificationProcessSupervisor')
+  private readonly leaseLostRuns = new Map<string, string>()
+  private readonly leaseLossContainments = new Map<string, Promise<void>>()
+  private readonly containedLeaseLostTasks = new Set<string>()
+  private leaseLossEventsBound = false
 
   constructor(
     config: Partial<OrchestratorConfig> = {},
@@ -155,6 +229,114 @@ export class AgentOrchestrator extends EventEmitter {
     super()
     this.config = { ...DEFAULT_CONFIG, ...config }
     this.sessionStore = sessionStore
+  }
+
+  /** Bind once in the live control plane (tests can opt in with an injected SessionManager). */
+  bindLeaseLossEvents(): void {
+    if (this.leaseLossEventsBound) return
+    this.leaseLossEventsBound = true
+    this.sessionStore.on(
+      'run:lease-lost',
+      (payload: { taskId: string; runId: string; error: string }) => {
+        void this.containLeaseLoss(payload).catch(error => {
+          logRuntimeError({
+            eventType: 'orchestrator.lease_loss_containment_failed',
+            taskId: payload.taskId,
+            runId: payload.runId,
+            phase: 'containment',
+            error,
+            attributes: { operation: 'contain_lease_loss' }
+          })
+        })
+      }
+    )
+  }
+
+  private isRunLeaseLost(taskId: string, runId?: string): boolean {
+    const lostRunId = this.leaseLostRuns.get(taskId)
+    return Boolean(lostRunId && (!runId || lostRunId === runId))
+  }
+
+  private assertRunLeaseActive(taskId: string, runId: string): void {
+    if (this.isRunLeaseLost(taskId, runId)) {
+      throw new Error(`Run ${runId} lost its durable lease and is being contained`)
+    }
+  }
+
+  /** Waitable for shutdown/fault tests; containment resolves only after every supervisor stops. */
+  async waitForLeaseLossContainment(taskId: string): Promise<void> {
+    await this.leaseLossContainments.get(taskId)
+  }
+
+  private containLeaseLoss(payload: {
+    taskId: string
+    runId: string
+    error: string
+  }): Promise<void> {
+    const existing = this.leaseLossContainments.get(payload.taskId)
+    if (existing && this.leaseLostRuns.get(payload.taskId) === payload.runId) return existing
+
+    this.leaseLostRuns.set(payload.taskId, payload.runId)
+    this.taskAbortControllers
+      .get(payload.taskId)
+      ?.abort(new Error(`Durable run lease lost: ${payload.error}`))
+    this.verificationAborters.get(payload.taskId)?.()
+
+    const containment = (async () => {
+      const agents = new Set<AgentAdapter>(this.agents.values())
+      for (const cached of this.taskAgents.get(payload.taskId)?.values() || []) {
+        agents.add(cached.agent)
+      }
+      const stops: Promise<unknown>[] = [
+        this.verificationSupervisor.stopByTaskId(payload.taskId)
+      ]
+      for (const agent of agents) {
+        if (typeof agent.stopByTaskId === 'function') {
+          stops.push(Promise.resolve(agent.stopByTaskId(payload.taskId)))
+        }
+      }
+      const results = await Promise.allSettled(stops)
+      const failures = results.filter(result => result.status === 'rejected')
+      if (failures.length > 0) {
+        throw new Error(`${failures.length} process supervisor(s) failed to contain lease loss`)
+      }
+      if (this.verificationSupervisor.activeCount(payload.taskId) !== 0) {
+        throw new Error('Verification process supervisor still has an active task process')
+      }
+
+      // No task/run persistence occurs here. This writer is fenced; only a successor admission or
+      // the periodic expired-lease recovery sweep may close durable state.
+      this.verificationAborters.delete(payload.taskId)
+      this.containedLeaseLostTasks.add(payload.taskId)
+      this.emit('run:lease-contained', payload)
+    })()
+    this.leaseLossContainments.set(payload.taskId, containment)
+    return containment
+  }
+
+  /** Apply a persisted global snapshot for subsequently started plan/execution loops. */
+  setIterationConfig(config: IterationConfig): void {
+    this.config = { ...this.config, ...config }
+  }
+
+  getIterationConfig(): IterationConfig {
+    return {
+      maxPlanIterations: this.config.maxPlanIterations,
+      maxExecutionIterations: this.config.maxExecutionIterations
+    }
+  }
+
+  private getPlanIterationLimit(session: Pick<TaskSession, 'ultracode' | 'workflow'>): number {
+    return session.ultracode || session.workflow
+      ? this.config.maxPlanIterations + 3
+      : this.config.maxPlanIterations
+  }
+
+  private getExecutionIterationLimit(session: Pick<TaskSession, 'ultracode' | 'workflow'>): number {
+    let maxIterations = this.config.maxExecutionIterations
+    if (session.ultracode) maxIterations += 2
+    if (session.workflow) maxIterations += 1
+    return maxIterations
   }
 
   // ----------------------------------------------------------
@@ -188,12 +370,18 @@ export class AgentOrchestrator extends EventEmitter {
         console.log(`[Orchestrator] Role ${role} disabled by task config for task ${taskId}`)
         return undefined // 任务级配置禁用了该角色
       }
-      // 默认配置继承全局 Settings。只有显式覆盖，或 provider 与全局不同，
-      // 才创建任务专属 Adapter。
+      // 显式开启继承时，任务中的 provider/name/旧覆盖字段都只是历史快照；
+      // 即使全局 Provider 后来变化，也必须直接使用当前全局 Adapter。
+      if (taskCfg.inheritGlobal === true) return globalAgent
+
+      // 兼容 inheritGlobal 字段出现前的任务：没有任何运行时覆盖时仍继承全局；
+      // 旧任务若已有显式字段，则继续按原行为创建任务 Adapter。
       const inheritsGlobal =
         taskCfg.inheritGlobal !== false &&
         !taskCfg.cliPath &&
         !taskCfg.model &&
+        !taskCfg.reasoningEffort &&
+        !taskCfg.serviceTier &&
         (!globalAgent || taskCfg.provider === globalAgent.provider)
       if (inheritsGlobal) return globalAgent
 
@@ -202,7 +390,7 @@ export class AgentOrchestrator extends EventEmitter {
       const defaultCliMap: Record<string, string> = {
         'claude-code': 'claude',
         codex: 'codex',
-        codewhale: 'codewhale',
+        codewhale: 'codewhale'
       }
       const cliPath =
         taskCfg.cliPath ||
@@ -214,6 +402,8 @@ export class AgentOrchestrator extends EventEmitter {
         provider: taskCfg.provider,
         cliPath,
         model: taskCfg.model || '',
+        reasoningEffort: taskCfg.reasoningEffort || '',
+        serviceTier: taskCfg.serviceTier || ''
       })
       let roleCache = this.taskAgents.get(taskId)
       if (!roleCache) {
@@ -224,7 +414,10 @@ export class AgentOrchestrator extends EventEmitter {
       if (cached?.signature === signature) return cached.agent
 
       if (cached?.agent.stop) await cached.agent.stop()
-      const agent = createAdapter(taskCfg.provider, role, cliPath, taskCfg.model)
+      const agent = createAdapter(taskCfg.provider, role, cliPath, taskCfg.model, {
+        reasoningEffort: taskCfg.reasoningEffort,
+        serviceTier: taskCfg.serviceTier
+      })
       if (!agent) throw new Error(`Provider is not registered: ${taskCfg.provider}`)
       roleCache.set(role, { signature, agent })
       return agent
@@ -248,6 +441,9 @@ export class AgentOrchestrator extends EventEmitter {
   }
 
   private claimActiveRun(taskId: string, type: 'plan' | 'execute', projectPath?: string): void {
+    if (this.globalConfigurationUpdate || this.taskConfigurationUpdates.has(taskId)) {
+      throw new Error(`Task ${taskId} cannot start while configuration is being updated`)
+    }
     if (this.activeRuns.has(taskId)) {
       throw new Error(`Task ${taskId} already has an active run`)
     }
@@ -294,7 +490,47 @@ export class AgentOrchestrator extends EventEmitter {
     return this.activeRuns.has(taskId)
   }
 
+  /**
+   * Acquire a process-local lease for a global settings mutation. The synchronous
+   * claim closes the check-then-await race with run admission and other settings PUTs.
+   */
+  tryAcquireGlobalConfigurationUpdate(): (() => void) | undefined {
+    if (
+      this.globalConfigurationUpdate ||
+      this.taskConfigurationUpdates.size > 0 ||
+      this.activeRuns.size > 0
+    ) {
+      return undefined
+    }
+    this.globalConfigurationUpdate = true
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.globalConfigurationUpdate = false
+    }
+  }
+
+  /** Acquire a lease that prevents this task from starting while its overrides are saved. */
+  tryAcquireTaskConfigurationUpdate(taskId: string): (() => void) | undefined {
+    if (
+      this.globalConfigurationUpdate ||
+      this.taskConfigurationUpdates.has(taskId) ||
+      this.activeRuns.has(taskId)
+    ) {
+      return undefined
+    }
+    this.taskConfigurationUpdates.add(taskId)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.taskConfigurationUpdates.delete(taskId)
+    }
+  }
+
   startPlanLoop(taskId: string): Promise<void> {
+    this.prepareTaskCancellation(taskId)
     this.claimActiveRun(taskId, 'plan')
     return this.executePlanLoop(taskId).finally(() => {
       this.cleanupTask(taskId)
@@ -302,12 +538,8 @@ export class AgentOrchestrator extends EventEmitter {
     })
   }
 
-  startDevelopmentLoop(taskId: string, projectPath?: string, retryMode?: string): Promise<void> {
-    this.reserveDevelopmentRun(taskId, projectPath)
-    return this.runReservedDevelopmentLoop(taskId, retryMode)
-  }
-
   reserveDevelopmentRun(taskId: string, projectPath?: string): void {
+    this.prepareTaskCancellation(taskId)
     this.claimActiveRun(taskId, 'execute', projectPath)
   }
 
@@ -315,11 +547,15 @@ export class AgentOrchestrator extends EventEmitter {
     this.releaseActiveRun(taskId)
   }
 
-  runReservedDevelopmentLoop(taskId: string, retryMode?: string): Promise<void> {
+  runReservedDevelopmentLoop(
+    taskId: string,
+    retryMode: string | undefined,
+    admittedRunId: string
+  ): Promise<void> {
     if (this.activeRuns.get(taskId)?.type !== 'execute') {
       throw new Error(`Task ${taskId} has no reserved development run`)
     }
-    return this.executeDevelopmentLoop(taskId, retryMode).finally(() => {
+    return this.executeDevelopmentLoop(taskId, retryMode, admittedRunId).finally(() => {
       this.cleanupTask(taskId)
       this.releaseActiveRun(taskId)
     })
@@ -360,9 +596,9 @@ export class AgentOrchestrator extends EventEmitter {
 
   /** Stops global/task-specific agents and any verification process during server shutdown. */
   async stop(): Promise<void> {
+    for (const controller of this.taskAbortControllers.values()) controller.abort()
     for (const abort of this.verificationAborters.values()) abort()
-    for (const process of this.verificationProcesses.values()) terminateProcessTree(process)
-    this.verificationProcesses.clear()
+    await this.verificationSupervisor.stopAll()
     this.verificationAborters.clear()
 
     const agents = new Set<AgentAdapter>(this.agents.values())
@@ -381,12 +617,12 @@ export class AgentOrchestrator extends EventEmitter {
    */
   async stopTask(taskId: string): Promise<void> {
     this.stopTasks.add(taskId)
+    this.taskAbortControllers.get(taskId)?.abort()
     console.log(`[Orchestrator] Stop requested for task ${taskId}`)
 
-    const verificationProcess = this.verificationProcesses.get(taskId)
     const abortVerification = this.verificationAborters.get(taskId)
     if (abortVerification) abortVerification()
-    else if (verificationProcess) terminateProcessTree(verificationProcess)
+    await this.verificationSupervisor.stopByTaskId(taskId)
 
     // 仅终止该任务关联的进程，不影响其他并行任务
     const agents = new Map<string, AgentAdapter>()
@@ -401,26 +637,42 @@ export class AgentOrchestrator extends EventEmitter {
           await agent.stopByTaskId(taskId)
           console.log(`[Orchestrator] Stopped agent ${role} processes for task ${taskId}`)
         } catch (err) {
-          console.warn(`[Orchestrator] Failed to stop agent ${role}:`, err)
+          logRuntimeWarning({
+            eventType: 'orchestrator.agent_stop_failed',
+            taskId,
+            phase: 'stop',
+            error: err,
+            attributes: { operation: 'stop_agent', role }
+          })
         }
       }
     }
 
     // 标记活跃的 run 为取消
+    let cancelledWithRunBoundary = false
     try {
       const activeRuns = await this.sessionStore.getActiveTaskRuns(taskId)
       for (const run of activeRuns) {
-        await this.sessionStore.updateTaskRunStatus(run.id, 'cancelled')
+        const cancelled = await this.sessionStore.cancelTaskRunBoundary(taskId, run.id)
+        cancelledWithRunBoundary = cancelledWithRunBoundary || cancelled
       }
     } catch (err) {
-      console.warn(`[Orchestrator] Failed to cancel active runs for task ${taskId}:`, err)
+      logRuntimeWarning({
+        eventType: 'orchestrator.active_run_cancel_failed',
+        taskId,
+        phase: 'stop',
+        error: err,
+        attributes: { operation: 'cancel_active_runs' }
+      })
     }
 
-    await this.sessionStore.transitionStatus(
-      taskId,
-      ['planning', 'approved', 'executing', 'reviewing', 'failed'],
-      'cancelled'
-    )
+    if (!cancelledWithRunBoundary) {
+      await this.sessionStore.transitionStatus(
+        taskId,
+        ['planning', 'approved', 'executing', 'reviewing', 'failed'],
+        'cancelled'
+      )
+    }
   }
 
   /**
@@ -434,6 +686,9 @@ export class AgentOrchestrator extends EventEmitter {
     taskId: string,
     event: 'plan:stopped' | 'execution:stopped'
   ): Promise<boolean> {
+    // Lease loss is not a user cancellation. The fenced writer must become silent: no message,
+    // status, result or audit mutation may be attempted after containment begins.
+    if (this.isRunLeaseLost(taskId)) return true
     if (!this.isTaskStopped(taskId)) return false
     await this.sessionStore.addMessage(taskId, 'system', 'action', '任务已被用户停止')
     this.clearStop(taskId)
@@ -448,12 +703,26 @@ export class AgentOrchestrator extends EventEmitter {
     this.stopTasks.delete(taskId)
   }
 
-  private async markTaskFailed(taskId: string): Promise<boolean> {
-    return this.sessionStore.transitionStatus(
-      taskId,
-      ['planning', 'plan_ready', 'approved', 'executing', 'reviewing'],
-      'failed'
-    )
+  private prepareTaskCancellation(taskId: string): void {
+    this.stopTasks.delete(taskId)
+    if (this.leaseLostRuns.has(taskId)) {
+      if (this.activeRuns.has(taskId) || !this.containedLeaseLostTasks.has(taskId)) {
+        throw new Error(`Task ${taskId} is still unwinding lease-loss containment`)
+      }
+      this.leaseLostRuns.delete(taskId)
+      this.leaseLossContainments.delete(taskId)
+      this.containedLeaseLostTasks.delete(taskId)
+    }
+    this.taskAbortControllers.set(taskId, new AbortController())
+  }
+
+  private getTaskSignal(taskId: string): AbortSignal {
+    let controller = this.taskAbortControllers.get(taskId)
+    if (!controller) {
+      controller = new AbortController()
+      this.taskAbortControllers.set(taskId, controller)
+    }
+    return controller.signal
   }
 
   // ----------------------------------------------------------
@@ -509,6 +778,7 @@ export class AgentOrchestrator extends EventEmitter {
           return null
         }
         if (issue.suggestion !== undefined && typeof issue.suggestion !== 'string') return null
+        if (issue.rootCause !== undefined && typeof issue.rootCause !== 'string') return null
 
         issues.push({
           severity: issue.severity as CodeIssue['severity'],
@@ -516,13 +786,17 @@ export class AgentOrchestrator extends EventEmitter {
           line: issue.line,
           description: issue.description.trim(),
           suggestion: issue.suggestion,
+          rootCause:
+            typeof issue.rootCause === 'string' && issue.rootCause.trim()
+              ? issue.rootCause.trim()
+              : undefined
         })
       }
 
       return {
         issues,
         suggestions: parsed.suggestions.map(item => item.trim()).filter(Boolean),
-        overallAssessment: parsed.overallAssessment.trim(),
+        overallAssessment: parsed.overallAssessment.trim()
       }
     } catch {
       // JSON 解析失败
@@ -538,23 +812,19 @@ export class AgentOrchestrator extends EventEmitter {
   private async extractEvidence(
     content: string,
     workingDirectory?: string,
-    baseCommit?: string
-  ): Promise<{
-    diff: string
-    tests: string
-    changedFiles: string
-    untrackedFiles: string[]
-    testCommand: string
-    failureLog: string
-    headCommit?: string
-  }> {
+    baseCommit?: string,
+    runId?: string
+  ): Promise<WorkspaceEvidence> {
     let diff = ''
     let tests = ''
     let changedFiles = ''
     let testCommand = ''
     let failureLog = ''
     let headCommit: string | undefined
+    let workspaceSnapshotId: string | undefined
+    let workspaceSnapshotManifest: WorkspaceSnapshotManifest | undefined
     let untrackedFiles: string[] = []
+    let changedPaths: string[] = []
 
     // 检测可用的测试命令
     const testCommands = this.detectTestCommands(workingDirectory || '')
@@ -563,70 +833,30 @@ export class AgentOrchestrator extends EventEmitter {
     // 以任务基准 commit 为边界，覆盖未提交和任务分支上已提交的变更。
     if (workingDirectory) {
       try {
-        const diffBase = baseCommit || 'HEAD'
-        const gitDiff = execFileSync('git', ['diff', '--binary', '--no-ext-diff', diffBase, '--'], {
-          cwd: workingDirectory,
-          encoding: 'utf-8',
-          timeout: 5000,
-          maxBuffer: 10 * 1024 * 1024,
-          windowsHide: true,
-        }).trim()
-        changedFiles = execFileSync('git', ['diff', '--name-status', diffBase, '--'], {
-          cwd: workingDirectory,
-          encoding: 'utf-8',
-          timeout: 5000,
-          windowsHide: true,
-        }).trim()
-        headCommit = execFileSync('git', ['rev-parse', 'HEAD'], {
-          cwd: workingDirectory,
-          encoding: 'utf-8',
-          timeout: 5000,
-          windowsHide: true,
-        }).trim()
-        const untrackedOutput = execFileSync(
-          'git',
-          ['ls-files', '--others', '--exclude-standard'],
-          {
-            cwd: workingDirectory,
-            encoding: 'utf-8',
-            timeout: 5000,
-            windowsHide: true,
-          }
-        ).trim()
-        untrackedFiles = untrackedOutput ? untrackedOutput.split(/\r?\n/).filter(Boolean) : []
-
-        const untrackedEvidence: string[] = []
-        let remainingBytes = 100_000
-        for (const relativePath of untrackedFiles) {
-          if (remainingBytes <= 0) break
-          const absolutePath = resolve(workingDirectory, relativePath)
-          const root = resolve(workingDirectory)
-          const pathWithinRoot = relative(root, absolutePath)
-          if (pathWithinRoot.startsWith('..') || isAbsolute(pathWithinRoot)) continue
-          try {
-            const file = readFileSync(absolutePath)
-            if (file.includes(0)) {
-              untrackedEvidence.push(
-                `## Untracked binary file: ${relativePath} (${file.length} bytes)`
-              )
-              continue
-            }
-            const excerpt = file.subarray(0, remainingBytes).toString('utf-8')
-            remainingBytes -= Buffer.byteLength(excerpt)
-            untrackedEvidence.push(`## Untracked file: ${relativePath}\n\`\`\`\n${excerpt}\n\`\`\``)
-          } catch (error: unknown) {
-            failureLog += `${failureLog ? '\n' : ''}[Untracked file: ${relativePath}] ${error instanceof Error ? error.message : String(error)}`
-          }
+        const captured = await captureWorkspaceSnapshot({
+          workingDirectory,
+          baseCommit,
+          runId,
+          maxArtifactBytes: getRuntimeResourceLimits().taskMaxArtifactBytes
+        })
+        workspaceSnapshotManifest = captured.manifest
+        workspaceSnapshotId = captured.snapshotId
+        headCommit = captured.manifest.headCommit
+        changedFiles = captured.changedFiles
+        changedPaths = captured.changedPaths
+        untrackedFiles = captured.untrackedFiles
+        if (!workspaceSnapshotId) {
+          failureLog += `${failureLog ? '\n' : ''}[Workspace snapshot] ${captured.manifest.errors.join('; ') || 'manifest validation failed'}`
         }
 
         if (untrackedFiles.length > 0) {
           const additions = untrackedFiles.map(file => `A\t${file}`).join('\n')
           changedFiles = [changedFiles, additions].filter(Boolean).join('\n')
         }
-        if (gitDiff || untrackedEvidence.length > 0) {
+        if (captured.diffExcerpt || captured.untrackedEvidence.length > 0) {
           diff = changedFiles
-            ? `## Changed Files\n${changedFiles}\n\n## Tracked Diff\n${gitDiff || '(none)'}${untrackedEvidence.length ? `\n\n${untrackedEvidence.join('\n\n')}` : ''}`
-            : gitDiff
+            ? `## Changed Files\n${changedFiles}\n\n## Tracked Diff\n${captured.diffExcerpt || '(none)'}${captured.untrackedEvidence.length ? `\n\n${captured.untrackedEvidence.join('\n\n')}` : ''}`
+            : captured.diffExcerpt
         }
       } catch (e: unknown) {
         failureLog = `${failureLog ? failureLog + '\n' : ''}[Git diff] ${e instanceof Error ? e.message : String(e)}`
@@ -634,13 +864,13 @@ export class AgentOrchestrator extends EventEmitter {
     }
 
     // 从文本中提取 diff（如果 git diff 没有结果）
-    if (!diff) {
+    if (!diff && !workspaceSnapshotManifest) {
       const diffPatterns = [
         /```diff\n([\s\S]*?)```/i,
         /```patch\n([\s\S]*?)```/i,
         /git diff[:\s]*\n([\s\S]*?)(?:\n\n|\n#|$)/i,
         /变更文件[:\s]*\n([\s\S]*?)(?:\n\n|\n#|$)/i,
-        /changed files[:\s]*\n([\s\S]*?)(?:\n\n|\n#|$)/i,
+        /changed files[:\s]*\n([\s\S]*?)(?:\n\n|\n#|$)/i
       ]
 
       for (const pattern of diffPatterns) {
@@ -657,7 +887,7 @@ export class AgentOrchestrator extends EventEmitter {
       /```(?:test|output|result)\n([\s\S]*?)```/i,
       /测试[结果输出][:\s]*\n([\s\S]*?)(?:\n\n|\n#|$)/i,
       /test[resultsoutput][:\s]*\n([\s\S]*?)(?:\n\n|\n#|$)/i,
-      /(?:pass|fail|ok|✓|✗|PASS|FAIL).*\n([\s\S]*?)(?:\n\n|\n#|$)/i,
+      /(?:pass|fail|ok|✓|✗|PASS|FAIL).*\n([\s\S]*?)(?:\n\n|\n#|$)/i
     ]
 
     for (const pattern of testPatterns) {
@@ -669,11 +899,11 @@ export class AgentOrchestrator extends EventEmitter {
     }
 
     // 如果没有明确的 diff，尝试提取文件变更列表
-    if (!diff) {
+    if (!diff && !workspaceSnapshotManifest) {
       const fileChangePatterns = [
         /(?:修改|创建|删除|更新)了?以下文件[:\s]*\n([\s\S]*?)(?:\n\n|\n#|$)/i,
         /(?:modified|created|deleted|updated) files[:\s]*\n([\s\S]*?)(?:\n\n|\n#|$)/i,
-        /文件变更[:\s]*\n([\s\S]*?)(?:\n\n|\n#|$)/i,
+        /文件变更[:\s]*\n([\s\S]*?)(?:\n\n|\n#|$)/i
       ]
 
       for (const pattern of fileChangePatterns) {
@@ -685,7 +915,18 @@ export class AgentOrchestrator extends EventEmitter {
       }
     }
 
-    return { diff, tests, changedFiles, untrackedFiles, testCommand, failureLog, headCommit }
+    return {
+      diff,
+      tests,
+      changedFiles,
+      changedPaths,
+      untrackedFiles,
+      testCommand,
+      failureLog,
+      headCommit,
+      workspaceSnapshotId,
+      workspaceSnapshotManifest
+    }
   }
 
   /**
@@ -752,24 +993,56 @@ export class AgentOrchestrator extends EventEmitter {
     if (session.finalPlan) {
       console.log(`[Orchestrator] Task ${taskId} already has final plan, skipping to execution...`)
       if (session.autoExecute) {
+        if (session.status !== 'approved') {
+          try {
+            await this.sessionStore.recordDirectExecutionPlanGrant(
+              taskId,
+              session.finalPlan.content,
+              `task:${taskId}:existing-plan`,
+              'system'
+            )
+          } catch (error: unknown) {
+            if (!(error instanceof DirectExecutionConsentRequiredError)) throw error
+            await this.sessionStore.transitionStatus(taskId, ['planning'], 'plan_ready')
+            await this.sessionStore.addMessage(
+              taskId,
+              'system',
+              'action',
+              '该无人值守任务缺少新版风险确认记录，已安全暂停在方案待确认；请改为人工批准后继续。'
+            )
+            return
+          }
+        }
         await this.sessionStore.addMessage(
           taskId,
           'system',
           'action',
-          '已有方案，自动执行模式已开启，开始执行开发...'
+          '已有方案，无人值守执行已开启：跳过方案人工批准，开始执行开发...'
         )
-        const started = await this.sessionStore.transitionStatus(
+        const executeRunId = await this.sessionStore.admitTaskRun(
           taskId,
-          ['planning', 'plan_ready', 'approved'],
-          'executing'
+          'execute',
+          'A',
+          {
+            transitionFrom: ['planning', 'plan_ready', 'approved'],
+            requestId: `task:${taskId}:existing-plan-admission`
+          }
         )
-        if (!started) return
         try {
           this.transitionActiveRun(taskId, session.projectPath)
-          await this.executeDevelopmentLoop(taskId)
+          await this.executeDevelopmentLoop(taskId, undefined, executeRunId)
         } catch (err: unknown) {
-          console.error(`[Orchestrator] Auto-execute failed for task ${taskId}:`, err)
-          await this.markTaskFailed(taskId)
+          logRuntimeError({
+            eventType: 'orchestrator.unattended_execution_failed',
+            taskId,
+            runId: executeRunId,
+            phase: 'execute',
+            error: err,
+            attributes: { operation: 'unattended_execution' }
+          })
+          await this.sessionStore
+            .failExecutingTaskRun(taskId, executeRunId, err instanceof Error ? err.message : String(err))
+            .catch(() => false)
         }
       } else {
         await this.sessionStore.addMessage(taskId, 'system', 'action', '已有方案，等待人工确认...')
@@ -788,10 +1061,7 @@ export class AgentOrchestrator extends EventEmitter {
 
     let iteration = 0
     let converged = false
-    const planMaxIterations =
-      session.ultracode || session.workflow
-        ? this.config.maxPlanIterations + 3
-        : this.config.maxPlanIterations
+    const planMaxIterations = this.getPlanIterationLimit(session)
 
     while (iteration < planMaxIterations && !converged) {
       // 检查是否被停止
@@ -831,7 +1101,7 @@ export class AgentOrchestrator extends EventEmitter {
 
         // 记录 A 的方案
         await this.sessionStore.addMessage(taskId, 'A', 'plan', planResult.plan, {
-          planVersion: currentPlanSession.planVersions.length + 1,
+          planVersion: currentPlanSession.planVersions.length + 1
         })
 
         // 保存方案版本
@@ -894,7 +1164,14 @@ export class AgentOrchestrator extends EventEmitter {
         }
       } catch (error: unknown) {
         if (await this.finishIfStopped(taskId, 'plan:stopped')) return
-        console.error(`[Orchestrator] Plan loop iteration ${iteration} failed:`, error)
+        logRuntimeError({
+          eventType: 'orchestrator.plan_iteration_failed',
+          taskId,
+          runId: planRunId,
+          phase: 'plan',
+          error,
+          attributes: { operation: 'plan_iteration', iteration }
+        })
         const errorMessage = error instanceof Error ? error.message : String(error)
         await this.sessionStore.addMessage(
           taskId,
@@ -902,18 +1179,31 @@ export class AgentOrchestrator extends EventEmitter {
           'action',
           `方案生成失败: ${errorMessage}`
         )
-        // 标记 run 失败
-        await this.sessionStore.updateTaskRunStatus(planRunId, 'failed', errorMessage)
+        await this.sessionStore.failPlanTaskRun(taskId, planRunId, errorMessage)
         throw error
       }
     }
 
-    if (converged) {
+    if (converged && session.autoExecute) {
+      await this.sessionStore.addMessage(
+        taskId,
+        'system',
+        'action',
+        '方案循环已收敛，无人值守执行将跳过人工方案批准并继续开发...'
+      )
+    } else if (converged) {
       await this.sessionStore.addMessage(
         taskId,
         'system',
         'action',
         '方案循环收敛，等待人工确认...'
+      )
+    } else if (session.autoExecute) {
+      await this.sessionStore.addMessage(
+        taskId,
+        'system',
+        'action',
+        `已达到最大循环次数 (${planMaxIterations})，方案尚未收敛；按无人值守开关使用最新候选方案继续开发...`
       )
     } else {
       await this.sessionStore.addMessage(
@@ -930,15 +1220,13 @@ export class AgentOrchestrator extends EventEmitter {
     await this.sessionStore.saveFinalPlan(taskId, {
       content: latestPlan.content,
       adoptedSuggestions: [],
-      rejectedSuggestions: [],
+      rejectedSuggestions: []
     })
 
-    // 标记 run 完成
-    await this.sessionStore.updateTaskRunStatus(planRunId, 'completed')
-    await this.sessionStore.updateTaskRunResult(planRunId, { iterations: iteration, converged })
-
-    // 更新任务状态为方案待确认
-    const planReady = await this.sessionStore.transitionStatus(taskId, ['planning'], 'plan_ready')
+    const planReady = await this.sessionStore.completePlanTaskRun(taskId, planRunId, {
+      iterations: iteration,
+      converged
+    })
     if (!planReady) return
     this.emit('plan:completed', taskId)
 
@@ -946,31 +1234,57 @@ export class AgentOrchestrator extends EventEmitter {
     const freshSession = await this.sessionStore.getTask(taskId)
     if (!freshSession) return
 
-    // 如果设置了自动执行，直接开始执行开发
-    if (freshSession.autoExecute && converged) {
-      console.log(`[Orchestrator] Auto-execute enabled for task ${taskId}, starting development...`)
+    // 无人值守任务无论方案是否在轮次上限内收敛，都跳过人工方案批准并继续开发。
+    if (shouldStartDevelopmentAfterPlan(freshSession.autoExecute, converged)) {
+      try {
+        await this.sessionStore.recordDirectExecutionPlanGrant(
+          taskId,
+          latestPlan.content,
+          `task:${taskId}:plan-run:${planRunId}`,
+          'system',
+          planRunId
+        )
+      } catch (error: unknown) {
+        if (!(error instanceof DirectExecutionConsentRequiredError)) throw error
+        await this.sessionStore.addMessage(
+          taskId,
+          'system',
+          'action',
+          '该无人值守任务缺少新版风险确认记录，已安全暂停在方案待确认；请改为人工批准后继续。'
+        )
+        return
+      }
+      console.log(
+        `[Orchestrator] Unattended execution enabled for task ${taskId}, starting development...`
+      )
       await this.sessionStore.addMessage(
         taskId,
         'system',
         'action',
-        '自动执行模式已开启，开始执行开发...'
+        converged
+          ? '无人值守执行已开启：跳过方案人工批准，开始执行开发...'
+          : '⚠️ 方案在最大轮次内未收敛；根据已确认的无人值守设置，跳过方案人工批准并使用最新候选方案继续开发...'
       )
-      const started = await this.sessionStore.transitionStatus(taskId, ['plan_ready'], 'executing')
-      if (!started) return
+      const executeRunId = await this.sessionStore.admitTaskRun(taskId, 'execute', 'A', {
+        transitionFrom: ['plan_ready'],
+        requestId: `task:${taskId}:plan-run:${planRunId}:admission`
+      })
       try {
         this.transitionActiveRun(taskId, freshSession.projectPath)
-        await this.executeDevelopmentLoop(taskId)
+        await this.executeDevelopmentLoop(taskId, undefined, executeRunId)
       } catch (err: unknown) {
-        console.error(`[Orchestrator] Auto-execute failed for task ${taskId}:`, err)
-        await this.markTaskFailed(taskId)
+        logRuntimeError({
+          eventType: 'orchestrator.unattended_execution_failed',
+          taskId,
+          runId: executeRunId,
+          phase: 'execute',
+          error: err,
+          attributes: { operation: 'unattended_execution' }
+        })
+        await this.sessionStore
+          .failExecutingTaskRun(taskId, executeRunId, err instanceof Error ? err.message : String(err))
+          .catch(() => false)
       }
-    } else if (freshSession.autoExecute && !converged) {
-      await this.sessionStore.addMessage(
-        taskId,
-        'system',
-        'action',
-        '自动执行已被方案收敛门禁阻止；请人工检查最新候选方案后决定是否批准。'
-      )
     }
   }
 
@@ -990,16 +1304,13 @@ export class AgentOrchestrator extends EventEmitter {
     iteration: number,
     issueCount: number
   ): Promise<boolean> {
-    const paused = await this.sessionStore.transitionStatus(taskId, ['executing'], 'reviewing')
-    if (!paused) return false
-
-    await this.sessionStore.updateTaskRunStatus(executeRunId, 'paused')
-    await this.sessionStore.updateTaskRunResult(executeRunId, {
+    const paused = await this.sessionStore.pauseTaskRunForReview(taskId, executeRunId, {
       iterations: iteration,
       converged: false,
       paused: true,
-      reason: 'human_review',
+      reason: 'human_review'
     })
+    if (!paused) return false
     await this.sessionStore.addMessage(
       taskId,
       'system',
@@ -1010,7 +1321,11 @@ export class AgentOrchestrator extends EventEmitter {
     return true
   }
 
-  async executeDevelopmentLoop(taskId: string, retryMode?: string): Promise<void> {
+  async executeDevelopmentLoop(
+    taskId: string,
+    retryMode: string | undefined,
+    admittedRunId: string
+  ): Promise<void> {
     const session = await this.sessionStore.getTask(taskId)
     if (!session) throw new Error('Task not found')
 
@@ -1020,20 +1335,17 @@ export class AgentOrchestrator extends EventEmitter {
     console.log(`[Orchestrator] Starting development loop for task ${taskId}`)
 
     // 创建 execute run
-    const executeRunId = await this.sessionStore.createTaskRun(taskId, 'execute', 'A')
+    const executeRunId = admittedRunId
 
     if (!session.projectPath) {
       const message = '严格分支模式要求任务绑定项目路径'
-      await this.sessionStore.updateTaskRunStatus(executeRunId, 'failed', message)
-      await this.markTaskFailed(taskId)
+      await this.sessionStore.failExecutingTaskRun(taskId, executeRunId, message)
       await this.sessionStore.addMessage(taskId, 'system', 'action', `❌ ${message}，执行已阻止。`)
       return
     }
 
     let iteration = 0
-    let maxIterations = this.config.maxExecutionIterations
-    if (session.ultracode) maxIterations += 2
-    if (session.workflow) maxIterations += 1
+    const maxIterations = this.getExecutionIterationLimit(session)
     let converged = false
     let consecutiveAFailures = 0
     let verificationBlocked = false
@@ -1055,6 +1367,7 @@ export class AgentOrchestrator extends EventEmitter {
         // 刷新 session
         const currentSession = await this.sessionStore.getTask(taskId)
         if (!currentSession) throw new Error('Task not found')
+        const verificationProfileProjectPath = getVerificationProfileProjectPath(currentSession)
 
         // 步骤 0：严格分支模式 — 仅在首轮迭代执行
         if (iteration === 1 && currentSession.projectPath) {
@@ -1064,19 +1377,18 @@ export class AgentOrchestrator extends EventEmitter {
             checkoutTaskBranch,
             checkoutBranch,
             getCurrentCommit,
-            verifyTaskBranch,
+            verifyTaskBranch
           } = await import('../git-service.js')
 
           // 0.1 同项目并发由 startDevelopmentLoop 的进程内租约保证。
           // 0.2 验证 Git 仓库
           const gitStatus = getGitStatus(currentSession.projectPath)
           if (!gitStatus.isRepo) {
-            await this.sessionStore.updateTaskRunStatus(
+            await this.sessionStore.failExecutingTaskRun(
+              taskId,
               executeRunId,
-              'failed',
               '目标项目不是 Git 仓库'
             )
-            await this.markTaskFailed(taskId)
             await this.sessionStore.addMessage(
               taskId,
               'system',
@@ -1093,8 +1405,11 @@ export class AgentOrchestrator extends EventEmitter {
               currentSession.baseCommit
             )
             if (!branchCheck.ok) {
-              await this.sessionStore.updateTaskRunStatus(executeRunId, 'failed', branchCheck.error)
-              await this.markTaskFailed(taskId)
+              await this.sessionStore.blockDirectExecutionForPolicy(
+                taskId,
+                executeRunId,
+                branchCheck.error || '任务分支校验失败'
+              )
               await this.sessionStore.addMessage(
                 taskId,
                 'system',
@@ -1119,12 +1434,11 @@ export class AgentOrchestrator extends EventEmitter {
               // 先尝试切到用户选择的分支
               const checkoutResult = checkoutBranch(currentSession.projectPath, baseBranch)
               if (!checkoutResult.success) {
-                await this.sessionStore.updateTaskRunStatus(
+                await this.sessionStore.failExecutingTaskRun(
+                  taskId,
                   executeRunId,
-                  'failed',
                   `无法切换到分支 ${baseBranch}`
                 )
-                await this.markTaskFailed(taskId)
                 await this.sessionStore.addMessage(
                   taskId,
                   'system',
@@ -1143,12 +1457,11 @@ export class AgentOrchestrator extends EventEmitter {
 
               baseCommit = getCurrentCommit(projectPath) ?? undefined
               if (!baseCommit) {
-                await this.sessionStore.updateTaskRunStatus(
+                await this.sessionStore.failExecutingTaskRun(
+                  taskId,
                   executeRunId,
-                  'failed',
                   '无法获取基准 commit'
                 )
-                await this.markTaskFailed(taskId)
                 await this.sessionStore.addMessage(
                   taskId,
                   'system',
@@ -1164,12 +1477,11 @@ export class AgentOrchestrator extends EventEmitter {
             // 0.4 检查工作区脏状态（未提交变更 → 阻止执行）
             const freshStatus = getGitStatus(currentSession.projectPath)
             if (freshStatus.isDirty) {
-              await this.sessionStore.updateTaskRunStatus(
+              await this.sessionStore.failExecutingTaskRun(
+                taskId,
                 executeRunId,
-                'failed',
                 '工作区存在未提交的变更'
               )
-              await this.markTaskFailed(taskId)
               await this.sessionStore.addMessage(
                 taskId,
                 'system',
@@ -1183,12 +1495,11 @@ export class AgentOrchestrator extends EventEmitter {
             // 0.5 从 base branch 创建/切换到任务分支 ai-task/{taskId}
             const branchResult = checkoutTaskBranch(currentSession.projectPath, taskId, baseCommit)
             if (!branchResult.success) {
-              await this.sessionStore.updateTaskRunStatus(
+              await this.sessionStore.failExecutingTaskRun(
+                taskId,
                 executeRunId,
-                'failed',
-                branchResult.error
+                branchResult.error || '任务分支创建失败'
               )
-              await this.markTaskFailed(taskId)
               await this.sessionStore.addMessage(
                 taskId,
                 'system',
@@ -1205,6 +1516,24 @@ export class AgentOrchestrator extends EventEmitter {
               'action',
               `🔀 严格分支模式：基于 \`${baseBranch}\`（commit: \`${baseCommit}\`）创建任务分支 \`${branchResult.currentBranch}\`，当前 HEAD: \`${branchResult.headCommit}\``
             )
+
+            const baselineReady = await this.captureVerificationBaseline(
+              currentSession.projectPath,
+              verificationProfileProjectPath,
+              taskId,
+              executeRunId,
+              baseCommit
+            )
+            if (!baselineReady) {
+              if (await this.finishIfStopped(taskId, 'execution:stopped')) return
+              await this.sessionStore.failExecutingTaskRun(
+                taskId,
+                executeRunId,
+                'Verification baseline changed the workspace or could not be captured'
+              )
+              this.cleanupTask(taskId)
+              return
+            }
           }
         }
 
@@ -1224,9 +1553,11 @@ export class AgentOrchestrator extends EventEmitter {
           currentSession.finalPlan?.content ||
           currentSession.planVersions[currentSession.planVersions.length - 1]?.content ||
           '无方案'
-        const recentReviews = currentSession.messages
-          .filter(m => m.type === 'review')
-          .map(m => `${m.role}: ${m.content}`)
+        const recentReviews = currentSession.codeReviews
+          .filter(review => !review.invalidatedAt)
+          .map(review =>
+            `${review.agent}: ${JSON.stringify({ issues: review.issues, suggestions: review.suggestions, overallAssessment: review.overallAssessment })}`
+          )
           .join('\n\n')
         const approvalFeedback = currentSession.humanApproval?.feedback?.trim()
         const approvalSection = approvalFeedback
@@ -1309,18 +1640,20 @@ ${recentReviews}
 最终只输出修复报告，包含：逐项修复证据、变更文件、实际命令与结果、未解决风险。未运行的测试必须明确写“未运行”。`
         }
 
+        let skipReviewerForPathPolicy = false
         const devResult = await agentA.execute(devPrompt, {
           sessionId: currentSession.id,
           taskId,
           workingDirectory: currentSession.projectPath,
           timeout: 1_200_000,
           retrySafe: false,
+          signal: this.getTaskSignal(taskId),
           invocation: {
             phase: 'execution',
             iteration,
             runId: executeRunId,
-            sourceRoles: iteration === 1 ? ['human'] : ['B', 'C', 'human'],
-          },
+            sourceRoles: iteration === 1 ? ['human'] : ['B', 'C', 'human']
+          }
         })
 
         if (await this.finishIfStopped(taskId, 'execution:stopped')) return
@@ -1332,28 +1665,178 @@ ${recentReviews}
             'A',
             devResult.usage.inputTokens,
             devResult.usage.outputTokens,
-            0
+            estimateModelCostUsd(
+              agentA.model,
+              devResult.usage.inputTokens,
+              devResult.usage.outputTokens
+            )
           )
         }
 
         if (devResult.success && devResult.content) {
           const evidenceSession = await this.sessionStore.getTask(taskId)
           // 从任务基准 commit 提取真实 Git 证据，包含已提交和未跟踪文件。
-          const evidence = await this.extractEvidence(
+          const initialEvidence = await this.extractEvidence(
             devResult.content,
             currentSession.projectPath,
-            evidenceSession?.baseCommit
+            evidenceSession?.baseCommit,
+            executeRunId
           )
 
           await this.sessionStore.addMessage(taskId, 'A', 'action', devResult.content)
 
           // 运行项目验证命令（每轮都跑）
-          let verificationResults: VerificationResult[] | undefined
+          let evidence = initialEvidence
+          let verificationResults: VerificationResult[]
+          let verificationProfile: VerificationProfileSnapshot
           if (currentSession.projectPath) {
-            verificationResults = await this.runVerification(currentSession.projectPath, taskId)
+            const stableVerification = await this.verifyStableWorkspace(
+              devResult.content,
+              currentSession.projectPath,
+              verificationProfileProjectPath,
+              taskId,
+              executeRunId,
+              evidenceSession?.baseCommit,
+              initialEvidence,
+              evidenceSession?.verificationWaiver || null
+            )
+            evidence = stableVerification.evidence
+            verificationResults = stableVerification.verificationResults
+            verificationProfile = stableVerification.profile
+          } else {
+            verificationProfile = buildVerificationProfileSnapshot(
+              'auto-detected',
+              'Missing project',
+              'error-v1',
+              []
+            )
+            verificationResults = [
+              {
+                name: 'workspace snapshot',
+                command: 'capture workspace snapshot',
+                passed: false,
+                output: '任务没有项目路径，无法生成验证证据。',
+                duration: 0,
+                required: true,
+                failureKind: 'profile_error'
+              }
+            ]
           }
 
-          await this.sessionStore.addExecutionVersion(taskId, {
+          const pathViolations = getPathPolicyViolations(
+            evidence.changedPaths,
+            evidenceSession?.pathPolicy || { allow: [], deny: [] }
+          )
+          const formattedPathViolations = pathViolations.map(violation =>
+            violation.reason === 'denied'
+              ? `${violation.path}（命中 deny: ${violation.pattern}）`
+              : `${violation.path}（未命中任何 allow 规则）`
+          )
+          skipReviewerForPathPolicy = !canInvokeReviewersAfterPathGate(pathViolations)
+          if (evidenceSession?.autoExecute) {
+            const observedRisk = await evaluateObservedDirectExecutionRisk({
+              taskId,
+              requestId: `task:${taskId}:run:${executeRunId}:iteration:${iteration}:observed-risk`,
+              changedPaths: evidence.changedPaths,
+              changedBytes: evidence.workspaceSnapshotManifest
+                ? evidence.workspaceSnapshotManifest.tracked.binaryDiffArtifact.sizeBytes +
+                  evidence.workspaceSnapshotManifest.untracked.reduce(
+                    (sum, entry) => sum + (entry.artifact?.sizeBytes || 0),
+                    0
+                  )
+                : 0,
+              verificationCommandCount: verificationProfile.commands.filter(
+                command => command.required !== false
+              ).length,
+              hasVerificationWaiver: Boolean(evidenceSession.verificationWaiver)
+            })
+            if (!observedRisk?.directExecutionAllowed) {
+              const reason = observedRisk?.reasons.join('；') || '实际变更无法通过风险策略复算'
+              await this.sessionStore.blockDirectExecutionForPolicy(
+                taskId,
+                executeRunId,
+                `实际变更超出直接执行策略：${reason}`
+              )
+              await this.sessionStore.addMessage(
+                taskId,
+                'system',
+                'action',
+                `🚫 实际变更超出直接执行策略，已在 B/C 调用前停止并转人工重试：${reason}`
+              )
+              this.cleanupTask(taskId)
+              return
+            }
+          }
+          if (formattedPathViolations.length > 0) {
+            verificationResults.push({
+              name: 'workspace path policy',
+              command: 'enforce task path policy',
+              passed: false,
+              output: `检测到越界变更：\n${formattedPathViolations.map(item => `- ${item}`).join('\n')}`,
+              duration: 0,
+              required: true,
+              failureKind: 'coverage_missing',
+              workspaceSnapshotId: evidence.workspaceSnapshotId
+            })
+          }
+
+          const verificationBaseCommit =
+            evidence.workspaceSnapshotManifest?.baseCommit || evidenceSession?.baseCommit || 'missing'
+          const baseline =
+            verificationBaseCommit === 'missing'
+              ? undefined
+              : await loadVerificationBaseline(taskId, verificationBaseCommit)
+          verificationResults = compareVerificationResults(
+            verificationResults,
+            verificationProfile,
+            baseline,
+            {
+              baseCommit: verificationBaseCommit,
+              workspaceSnapshotId: evidence.workspaceSnapshotId || 'missing',
+              executionVersion: (evidenceSession?.executionVersions.length || 0) + 1
+            }
+          )
+
+          let verificationGate = evaluateVerificationGate(
+            verificationResults,
+            evidence.workspaceSnapshotId,
+            evidenceSession?.verificationWaiver
+          )
+          if (!verificationGate.allowed && verificationGate.failedRequiredNames.length === 0) {
+            verificationResults.push({
+              name: 'verification evidence gate',
+              command: 'validate verification coverage and workspace snapshot binding',
+              passed: false,
+              output: verificationGate.reason || '验证证据不满足进入待验收的最低门禁。',
+              duration: 0,
+              required: true,
+              failureKind: 'coverage_missing',
+              workspaceSnapshotId: evidence.workspaceSnapshotId
+            })
+            verificationResults = compareVerificationResults(
+              verificationResults,
+              verificationProfile,
+              baseline,
+              {
+                baseCommit: verificationBaseCommit,
+                workspaceSnapshotId: evidence.workspaceSnapshotId || 'missing',
+                executionVersion: (evidenceSession?.executionVersions.length || 0) + 1
+              }
+            )
+            verificationGate = evaluateVerificationGate(
+              verificationResults,
+              evidence.workspaceSnapshotId,
+              evidenceSession?.verificationWaiver
+            )
+          }
+
+          if (evidence.workspaceSnapshotManifest) {
+            await recordTaskWorkspaceArtifactUsage(
+              taskId,
+              evidence.workspaceSnapshotManifest
+            )
+          }
+          const persistedExecutionVersion = await this.sessionStore.addExecutionVersion(taskId, {
             runId: executeRunId,
             diff: evidence.diff,
             tests:
@@ -1365,21 +1848,24 @@ ${recentReviews}
                 .join('\n\n') || evidence.tests,
             changedFiles: evidence.changedFiles,
             untrackedFiles: evidence.untrackedFiles,
-            baseCommit: evidenceSession?.baseCommit,
+            baseCommit:
+              evidence.workspaceSnapshotManifest?.baseCommit || evidenceSession?.baseCommit,
             headCommit: evidence.headCommit,
+            workspaceSnapshotId: evidence.workspaceSnapshotId,
+            workspaceSnapshotManifest: evidence.workspaceSnapshotManifest,
             verificationResults,
+            pathPolicyViolations: formattedPathViolations,
             testCommand: evidence.testCommand,
             failureLog: evidence.failureLog,
             report: devResult.content,
-            author: 'A',
+            author: 'A'
           })
 
           if (await this.finishIfStopped(taskId, 'execution:stopped')) return
 
           // 记录验证结果 + 门禁化：required 失败生成 blocking issue
-          if (verificationResults && verificationResults.length > 0) {
+          if (verificationResults.length > 0) {
             const failed = verificationResults.filter(r => !r.passed)
-            const failedRequired = failed.filter(r => r.required)
             const summary =
               verificationResults
                 .map(
@@ -1397,32 +1883,22 @@ ${recentReviews}
               `🔍 项目验证结果：\n${summary}`
             )
 
-            // 必选验证失败 → 生成 blocking issue + 强制标记不收敛
-            if (failedRequired.length > 0) {
-              verificationBlocked = true
-              verificationFailedNames = failedRequired.map(f => f.name)
-              const blockingIssues: CodeIssue[] = failedRequired.map(f => ({
-                id: randomUUID(),
-                source: 'verification' as const,
-                severity: 'critical' as const,
-                file: '',
-                description: `验证失败: ${f.name}`,
-                suggestion: `请修复后重新运行验证。完整输出：\n\`\`\`\n${f.output}\n\`\`\``,
-                decision: 'adopted' as const,
-                comment: '必选验证门禁自动采纳',
-                decidedAt: new Date(),
-              }))
-              await this.sessionStore.addCodeReview(taskId, {
+            // 必选验证失败 → 生成 blocking issue + 强制标记不收敛；通过的后续
+            // 验证会在同一生命周期中为此前 verification issue 生成解决证据。
+            await this.sessionStore.reconcileCodeReviews(taskId, existingReviews =>
+              reconcileVerificationIssues(existingReviews, verificationResults, {
                 runId: executeRunId,
-                agent: 'A',
-                version: iteration,
-                issues: blockingIssues,
-                suggestions: [
-                  `以下验证命令失败，必须修复：${failedRequired.map(f => f.name).join(', ')}`,
-                ],
-                overallAssessment: `${failedRequired.length} 个必选验证失败，任务无法收敛`,
-              })
-            }
+                snapshotId: evidence.workspaceSnapshotId,
+                executionVersion: persistedExecutionVersion.version
+              }).reviews
+            )
+
+            verificationBlocked = !verificationGate.allowed
+            verificationFailedNames = verificationBlocked
+              ? verificationGate.failedRequiredNames.length > 0
+                ? verificationGate.failedRequiredNames
+                : ['verification evidence gate']
+              : []
           }
         } else {
           // A 执行失败 → 跳过本轮的 B/C 审查，进入下一轮或中止
@@ -1437,12 +1913,11 @@ ${recentReviews}
           // 跟踪连续失败次数，超过阈值则中止
           consecutiveAFailures++
           if (consecutiveAFailures >= 2) {
-            await this.sessionStore.updateTaskRunStatus(
+            await this.sessionStore.failExecutingTaskRun(
+              taskId,
               executeRunId,
-              'failed',
               `A 连续 ${consecutiveAFailures} 次执行失败`
             )
-            await this.markTaskFailed(taskId)
             await this.sessionStore.addMessage(
               taskId,
               'system',
@@ -1463,6 +1938,16 @@ ${recentReviews}
         // 再次检查是否被停止
         if (await this.finishIfStopped(taskId, 'execution:stopped')) return
 
+        if (skipReviewerForPathPolicy) {
+          await this.sessionStore.addMessage(
+            taskId,
+            'system',
+            'action',
+            '🚫 路径 allow/deny 门禁在 reviewer 调用前失败；本轮不会消耗 B/C 调用，A 将先修复越界变更。'
+          )
+          continue
+        }
+
         // 步骤 2：B/C 进行代码审查
         await this.sessionStore.addMessage(taskId, 'system', 'action', 'B/C 开始代码审查...')
 
@@ -1471,8 +1956,10 @@ ${recentReviews}
         const reviewSession = await this.sessionStore.getTask(taskId)
         if (!reviewSession) throw new Error('Task not found')
         const reviewGuidance = this.getExecutionGuidance(reviewSession)
+        const reviewExecutionVersion = reviewSession.executionVersions.at(-1)
+        const reviewSnapshotId = reviewExecutionVersion?.workspaceSnapshotId
 
-        const rawResults = await Promise.all(
+        let rawResults: CodeReviewAttempt[] = await Promise.all(
           (['B', 'C'] as const).map(async role => {
             // 使用任务级配置获取 agent（含启用检查和 provider/model 覆盖）
             const agent = await this.getAgentForTask(role, taskId)
@@ -1483,14 +1970,19 @@ ${recentReviews}
                 'action',
                 `${role} 已被任务级配置禁用，跳过审查`
               )
-              return { role, status: 'skipped' as const, hasIssues: false, issueCount: 0 }
+              return {
+                role,
+                status: 'skipped' as const,
+                hasIssues: false,
+                issueCount: 0
+              }
             }
             try {
               await this.sessionStore.addMessage(
                 taskId,
                 'system',
                 'action',
-                `${agent.name} 开始审查...`
+                `${role} (${agent.name}) 开始审查...`
               )
 
               // 获取最新的执行版本作为证据
@@ -1513,6 +2005,12 @@ ${reviewGuidance.content || '无'}
 ${this.formatVerificationEvidence(latestVersion?.verificationResults)}
 
 这里记录的是执行者返回后由控制面独立运行的 Verification Profile，不是执行者的自我陈述。执行报告中“未运行测试”仅表示 A 没有自行运行；reviewer 自己未重跑也不代表结果未经验证。
+标记为 historical_failure 的失败已由 command/profile/version/base commit 和基线快照精确复算，不是本任务新增回归；不得仅凭该历史失败阻断本轮。new_failure、interactive_blocked 或 environment_blocked 仍必须阻断。
+
+## Workspace Snapshot ID
+${latestVersion?.workspaceSnapshotId || '缺失（必须作为验证证据问题报告）'}
+
+本轮 diff、Verification Results 和审查结论必须引用上述同一快照。不要把其他轮次或后续工作区状态混入结论。
 
 ## 执行报告
 ${devResult.content || '无报告'}
@@ -1540,6 +2038,7 @@ ${currentSession.projectPath || '当前目录'}
 2. 检查真实 diff、未跟踪文件、调用链、错误处理、安全边界和测试断言，不要只复述报告。
 3. 不要把纯风格偏好、可选增强或未由本次变更引入的历史问题放入 issues；它们只能放 suggestions。
 4. 每个 issue 必须给出准确文件和尽可能准确的行号；合并重复根因，但必须完整保留所有互不重复的实质问题，不得因数量删减。
+   rootCause 必须是稳定的短标识，格式建议为“文件#符号或配置项#被破坏的不变量”；B/C 对同一根因应使用相同标识，不要包含严重度、行号或修复措辞。
 5. severity：critical 仅用于确定的安全漏洞、数据损坏、无法编译/启动或核心验收不可达；major 用于阻止验收或高概率回归；minor 用于非阻塞局部缺陷；info 仅用于低风险事实。
 6. required 验证失败必须作为 issue，不得建议禁用、跳过或改成人工验证。
 7. 不要运行构建、测试、应用、包管理器或其他可能长时间执行的命令。验证结果已由控制面提供；只允许读取文件以及执行只读的 Git/搜索查询来核对 diff。
@@ -1552,6 +2051,7 @@ ${this.getStructuredReviewJsonSafetyRules()}
   "issues": [
     {
       "severity": "critical|major|minor|info",
+      "rootCause": "文件#符号或配置项#被破坏的不变量",
       "file": "文件路径",
       "line": 行号,
       "description": "问题描述",
@@ -1568,13 +2068,15 @@ ${this.getStructuredReviewJsonSafetyRules()}
                 workingDirectory: currentSession.projectPath,
                 readOnly: true,
                 timeout: 900_000,
+                signal: this.getTaskSignal(taskId),
                 invocation: {
                   phase: 'code_review',
                   iteration,
                   runId: executeRunId,
-                  sourceRoles: ['A'],
-                },
+                  sourceRoles: ['A']
+                }
               })
+              this.assertRunLeaseActive(taskId, executeRunId)
 
               // 保存 token 使用情况
               if (reviewResult.usage) {
@@ -1583,7 +2085,11 @@ ${this.getStructuredReviewJsonSafetyRules()}
                   role as 'B' | 'C',
                   reviewResult.usage.inputTokens,
                   reviewResult.usage.outputTokens,
-                  0
+                  estimateModelCostUsd(
+                    agent.model,
+                    reviewResult.usage.inputTokens,
+                    reviewResult.usage.outputTokens
+                  )
                 )
               }
 
@@ -1606,28 +2112,34 @@ ${this.getStructuredReviewJsonSafetyRules()}
                     `${agent.name} 代码审查内容已返回，正在进行一次仅格式修复`
                   )
                   const repaired = await agent.execute(
-                    `只修复下面代码审查的 JSON 格式和字段，不要重新审查，不要增加、删除或压缩实质问题，也绝不能提高严重度。原文 medium 映射为 minor，low 映射为 info；原文明示为“非阻塞、可选、仅建议”的内容应放入 suggestions 而不是 issues。只输出一个 JSON 对象；severity 只能是 critical、major、minor、info。\n${this.getStructuredReviewJsonSafetyRules()}\n\n目标结构：\n{"issues":[{"severity":"critical|major|minor|info","file":"文件路径","line":1,"description":"问题描述","suggestion":"建议"}],"suggestions":[],"overallAssessment":"整体评估"}\n\n原始输出：\n${reviewContent}`,
+                    `只修复下面代码审查的 JSON 格式和字段，不要重新审查，不要增加、删除或压缩实质问题，也绝不能提高严重度。原文 medium 映射为 minor，low 映射为 info；原文明示为“非阻塞、可选、仅建议”的内容应放入 suggestions 而不是 issues。只输出一个 JSON 对象；severity 只能是 critical、major、minor、info。\n${this.getStructuredReviewJsonSafetyRules()}\n\n目标结构：\n{"issues":[{"severity":"critical|major|minor|info","rootCause":"稳定根因标识","file":"文件路径","line":1,"description":"问题描述","suggestion":"建议"}],"suggestions":[],"overallAssessment":"整体评估"}\n\n原始输出：\n${reviewContent}`,
                     {
                       taskId,
                       workingDirectory: currentSession.projectPath,
                       readOnly: true,
                       maxTurns: 2,
                       timeout: 300_000,
+                      signal: this.getTaskSignal(taskId),
                       invocation: {
                         phase: 'code_review_format_repair',
                         iteration,
                         runId: executeRunId,
-                        sourceRoles: [role],
-                      },
+                        sourceRoles: [role]
+                      }
                     }
                   )
+                  this.assertRunLeaseActive(taskId, executeRunId)
                   if (repaired.usage) {
                     await this.sessionStore.updateTokenUsage(
                       taskId,
                       role as 'B' | 'C',
                       repaired.usage.inputTokens,
                       repaired.usage.outputTokens,
-                      0
+                      estimateModelCostUsd(
+                        agent.model,
+                        repaired.usage.inputTokens,
+                        repaired.usage.outputTokens
+                      )
                     )
                   }
                   if (!repaired.success || !repaired.content?.trim()) {
@@ -1648,7 +2160,9 @@ ${this.getStructuredReviewJsonSafetyRules()}
                 await this.sessionStore.addCodeReview(taskId, {
                   ...codeReview,
                   runId: executeRunId,
-                  version: iteration,
+                  workspaceSnapshotId: latestVersion?.workspaceSnapshotId,
+                  guidanceSnapshotId: reviewGuidance.latestId,
+                  version: latestVersion?.version || iteration
                 })
 
                 const hasIssues = codeReview.issues.length > 0
@@ -1656,7 +2170,7 @@ ${this.getStructuredReviewJsonSafetyRules()}
                   role,
                   status: 'success' as const,
                   hasIssues,
-                  issueCount: codeReview.issues.length,
+                  issueCount: codeReview.issues.length
                 }
               }
 
@@ -1667,9 +2181,29 @@ ${this.getStructuredReviewJsonSafetyRules()}
                 'action',
                 `${agent.name} 审查执行失败: ${reviewResult.error || '无输出'}`
               )
-              return { role, status: 'failed' as const, hasIssues: false, issueCount: 0 }
+              return {
+                role,
+                status: 'failed' as const,
+                hasIssues: false,
+                issueCount: 0
+              }
             } catch (err: unknown) {
-              console.error(`[Orchestrator] Review failed for agent ${role}:`, err)
+              if (this.isRunLeaseLost(taskId, executeRunId)) {
+                return {
+                  role,
+                  status: 'failed' as const,
+                  hasIssues: false,
+                  issueCount: 0
+                }
+              }
+              logRuntimeError({
+                eventType: 'orchestrator.code_review_failed',
+                taskId,
+                runId: executeRunId,
+                phase: 'code_review',
+                error: err,
+                attributes: { operation: 'code_review', role, iteration }
+              })
               const errMessage = err instanceof Error ? err.message : String(err)
               await this.sessionStore.addMessage(
                 taskId,
@@ -1678,10 +2212,38 @@ ${this.getStructuredReviewJsonSafetyRules()}
                 `${agent.name} 审查异常: ${errMessage}`
               )
               // 已启用 reviewer 的异常会阻止本轮收敛。
-              return { role, status: 'failed' as const, hasIssues: false, issueCount: 0 }
+              return {
+                role,
+                status: 'failed' as const,
+                hasIssues: false,
+                issueCount: 0
+              }
             }
           })
         )
+
+        if (await this.finishIfStopped(taskId, 'execution:stopped')) return
+
+        // 传输或结构化格式失败只重试失败的 reviewer。成功 reviewer 的结果、A 的
+        // 执行结果和 Verification Results 均原样复用，不开启新的执行迭代。
+        const failedInitialReviewers = rawResults.filter(result => result.status === 'failed')
+        if (failedInitialReviewers.length > 0) {
+          const retried = await Promise.all(
+            failedInitialReviewers.map(result =>
+              this.retryFailedCodeReviewer(
+                result.role,
+                taskId,
+                executeRunId,
+                iteration,
+                reviewSnapshotId,
+                reviewGuidance.latestId,
+                devResult.content
+              )
+            )
+          )
+          const retriedByRole = new Map(retried.map(result => [result.role, result]))
+          rawResults = rawResults.map(result => retriedByRole.get(result.role) || result)
+        }
 
         if (await this.finishIfStopped(taskId, 'execution:stopped')) return
 
@@ -1689,12 +2251,23 @@ ${this.getStructuredReviewJsonSafetyRules()}
         if (!postReviewSession) throw new Error('Task not found')
         const postReviewGuidance = this.getExecutionGuidance(postReviewSession)
         const guidanceChangedDuringReview = postReviewGuidance.latestId !== reviewGuidance.latestId
-        if (guidanceChangedDuringReview) {
+        const reviewerContextCurrent = await this.isCodeReviewContextCurrent(
+          taskId,
+          reviewSnapshotId,
+          reviewGuidance.latestId
+        )
+        const staleReviewers = rawResults.filter(result => result.status === 'stale')
+        const reviewContextStale = !reviewerContextCurrent || staleReviewers.length > 0
+        if (reviewContextStale) {
+          const reason = guidanceChangedDuringReview
+            ? '人工执行指导在审查期间发生变化'
+            : 'workspace snapshot 在审查期间发生变化或无法复核'
+          await this.invalidateReviewerSnapshot(taskId, executeRunId, reviewSnapshotId, reason)
           await this.sessionStore.addMessage(
             taskId,
             'system',
             'action',
-            '检测到 B/C 审查期间新增了人工执行指导：本轮审查基于旧快照，禁止收敛，A 将按最新指导继续修改。'
+            `检测到 ${reason}：本轮 reviewer 结果已标记失效，禁止用于收敛或问题解决证据。`
           )
         }
 
@@ -1702,19 +2275,41 @@ ${this.getStructuredReviewJsonSafetyRules()}
         // 收敛要求：至少有一个 reviewer 启用，且所有已启用 reviewer 都成功且无问题。
         const successResults = rawResults.filter(r => r.status === 'success')
         const failedReviewers = rawResults.filter(r => r.status === 'failed')
+        let lifecycleBlockingIssues: CodeIssue[] = []
+
+        if (
+          !reviewContextStale &&
+          failedReviewers.length === 0 &&
+          successResults.length > 0 &&
+          reviewExecutionVersion
+        ) {
+          lifecycleBlockingIssues = await this.reconcileReviewerRun(
+            taskId,
+            executeRunId,
+            reviewSnapshotId,
+            reviewExecutionVersion.version
+          )
+        }
 
         if (failedReviewers.length > 0) {
           await this.sessionStore.addMessage(
             taskId,
             'system',
             'action',
-            `⚠ 审查异常：${failedReviewers.map(r => r.role).join(', ')} 审查失败，本轮禁止收敛（成功 reviewer: ${successResults.map(r => r.role).join(', ') || '无'}）`
+            `❌ reviewer-only retry 后仍失败：${failedReviewers.map(r => r.role).join(', ')}。为避免 A 空跑和重复 Verification Profile，本 run 直接失败（成功 reviewer: ${successResults.map(r => r.role).join(', ') || '无'}）。`
           )
+          await this.sessionStore.failExecutingTaskRun(
+            taskId,
+            executeRunId,
+            `Reviewer retry exhausted: ${failedReviewers.map(result => result.role).join(', ')}`
+          )
+          this.cleanupTask(taskId)
+          return
         }
 
         // 统一计算发现问题（用于后续消息）
-        const issuesFound = successResults.filter(r => r.hasIssues)
-        const issueCount = successResults.reduce((total, result) => total + result.issueCount, 0)
+        const issuesFound = lifecycleBlockingIssues
+        const issueCount = lifecycleBlockingIssues.length
 
         // 保存验证阻断状态（重置前用于消息判断）
         const verificationBlockedBeforeReset = verificationBlocked
@@ -1729,9 +2324,7 @@ ${this.getStructuredReviewJsonSafetyRules()}
             'action',
             `🚫 第 ${iteration} 轮验证门禁失败：${verificationFailedCount} 个必选命令未通过（${verificationFailedNames.join(', ')}），任务无法收敛。A 将根据验证输出修复代码...`
           )
-        } else if (guidanceChangedDuringReview) {
-          converged = false
-        } else if (failedReviewers.length > 0) {
+        } else if (reviewContextStale) {
           converged = false
         } else if (successResults.length === 0) {
           // 没有任何成功 reviewer（包括全部禁用/跳过）时禁止收敛。
@@ -1743,8 +2336,33 @@ ${this.getStructuredReviewJsonSafetyRules()}
             `❌ 第 ${iteration} 轮审查：没有 reviewer 成功返回结果，任务不能收敛...`
           )
         } else {
-          // 有成功的 reviewer：基于成功 reviewer 的结果判断收敛
-          converged = this.canCodeReviewConverge(rawResults, false)
+          // 只基于合并后的 canonical root-cause 生命周期判断；已 waived 或本轮具备
+          // reviewer 解决证据的问题不会再次阻断。
+          converged =
+            this.canCodeReviewConverge(
+              rawResults.map(result =>
+                result.status === 'success'
+                  ? { ...result, hasIssues: lifecycleBlockingIssues.length > 0 }
+                  : result
+              ),
+              false
+            ) && lifecycleBlockingIssues.length === 0
+        }
+
+        if (converged) {
+          const lifecycleSession = await this.sessionStore.getTask(taskId)
+          const unresolvedAdopted = lifecycleSession
+            ? getUnresolvedAdoptedIssues(lifecycleSession.codeReviews)
+            : []
+          if (unresolvedAdopted.length > 0) {
+            converged = false
+            await this.sessionStore.addMessage(
+              taskId,
+              'system',
+              'action',
+              `🚫 ${unresolvedAdopted.length} 个已采纳问题尚无后续执行版本上的验证或 reviewer 复核证据，禁止进入待验收。`
+            )
+          }
         }
 
         // 重置验证阻断标记（下轮重新判断）
@@ -1771,7 +2389,7 @@ ${this.getStructuredReviewJsonSafetyRules()}
               'action',
               `第 ${iteration} 轮完成：验证门禁失败（${verificationFailedCount} 个命令），A 将继续修改...`
             )
-          } else if (guidanceChangedDuringReview) {
+          } else if (reviewContextStale) {
             await this.sessionStore.addMessage(
               taskId,
               'system',
@@ -1788,16 +2406,24 @@ ${this.getStructuredReviewJsonSafetyRules()}
           }
         }
       } catch (error: unknown) {
-        console.error(`[Orchestrator] Development iteration ${iteration} failed:`, error)
+        if (this.isRunLeaseLost(taskId, executeRunId)) return
+        logRuntimeError({
+          eventType: 'orchestrator.development_iteration_failed',
+          taskId,
+          runId: executeRunId,
+          phase: 'execute',
+          error,
+          attributes: { operation: 'development_iteration', iteration }
+        })
         const errorMsg = error instanceof Error ? error.message : String(error)
         await this.sessionStore.addMessage(taskId, 'system', 'action', `执行失败: ${errorMsg}`)
-        // 标记 run 失败
-        await this.sessionStore.updateTaskRunStatus(executeRunId, 'failed', errorMsg)
+        await this.sessionStore.failExecutingTaskRun(taskId, executeRunId, errorMsg)
         throw error
       }
     }
 
     // 步骤 4：A 输出最终总结
+    if (await this.finishIfStopped(taskId, 'execution:stopped')) return
     await this.sessionStore.addMessage(taskId, 'system', 'action', 'A 正在生成最终总结...')
 
     try {
@@ -1846,13 +2472,15 @@ ${reviewContext || '无'}
         readOnly: true,
         maxTurns: 2,
         timeout: 180_000,
+        signal: this.getTaskSignal(taskId),
         invocation: {
           phase: 'final_summary',
           iteration,
           runId: executeRunId,
-          sourceRoles: ['A', 'B', 'C', 'human'],
-        },
+          sourceRoles: ['A', 'B', 'C', 'human']
+        }
       })
+      this.assertRunLeaseActive(taskId, executeRunId)
 
       // 保存 token 使用情况
       if (summaryResult.usage) {
@@ -1861,7 +2489,11 @@ ${reviewContext || '无'}
           'A',
           summaryResult.usage.inputTokens,
           summaryResult.usage.outputTokens,
-          0
+          estimateModelCostUsd(
+            agentA.model,
+            summaryResult.usage.inputTokens,
+            summaryResult.usage.outputTokens
+          )
         )
       }
 
@@ -1869,24 +2501,87 @@ ${reviewContext || '无'}
         await this.sessionStore.addMessage(taskId, 'A', 'action', summaryResult.content)
       }
     } catch (error: unknown) {
-      console.error(`[Orchestrator] Summary generation failed:`, error)
+      if (this.isRunLeaseLost(taskId, executeRunId)) return
+      logRuntimeError({
+        eventType: 'orchestrator.summary_generation_failed',
+        taskId,
+        runId: executeRunId,
+        phase: 'summary',
+        error,
+        attributes: { operation: 'summary_generation' }
+      })
+    }
+
+    if (await this.finishIfStopped(taskId, 'execution:stopped')) return
+
+    // 最终总结也是一次外部进程调用；先做廉价的持久证据预检。真正的持久证据重读
+    // 与实时 Git 快照复算在 completeTaskRunForAcceptance 的 task/run 锁定事务内执行。
+    if (converged) {
+      const acceptanceSession = await this.sessionStore.getTask(taskId)
+      const acceptanceGate = acceptanceSession
+        ? evaluateAcceptanceEvidence(acceptanceSession)
+        : {
+            allowed: false,
+            expectedSnapshotId: undefined,
+            reasons: ['task disappeared before acceptance evidence validation']
+          }
+      if (!acceptanceGate.allowed || !acceptanceGate.expectedSnapshotId) {
+        converged = false
+        await this.sessionStore.addMessage(
+          taskId,
+          'system',
+          'action',
+          `🚫 最终待验收证据复核失败，任务不会进入 awaiting_acceptance：${acceptanceGate.reasons.join('；')}`
+        )
+      }
     }
 
     // 标记 run 和 task 最终状态
     // 收敛 → awaiting_acceptance（等待人工验收）；未收敛（达到最大轮次）→ failed
     if (converged) {
-      await this.sessionStore.updateTaskRunStatus(executeRunId, 'completed')
-      await this.sessionStore.updateTaskRunResult(executeRunId, {
-        iterations: iteration,
-        converged,
-      })
-
-      const accepted = await this.sessionStore.transitionStatus(
-        taskId,
-        ['executing'],
-        'awaiting_acceptance'
+      const checkpointSession = await this.sessionStore.getTask(taskId)
+      const checkpointGate = checkpointSession
+        ? evaluateAcceptanceEvidence(checkpointSession)
+        : undefined
+      const accepted = Boolean(
+        checkpointSession?.projectPath &&
+          checkpointGate?.allowed &&
+          checkpointGate.expectedSnapshotId &&
+          checkpointGate.expectedExecutionVersion !== undefined &&
+          (await this.sessionStore.completeTaskRunForAcceptance({
+            taskId,
+            runId: executeRunId,
+            result: { iterations: iteration, converged },
+            expectedExecutionVersion: checkpointGate.expectedExecutionVersion,
+            expectedSnapshotId: checkpointGate.expectedSnapshotId,
+            expectedGuidanceId: checkpointGate.expectedGuidanceId,
+            captureLiveSnapshot: async lockedTask => {
+              if (!lockedTask.projectPath || !lockedTask.baseCommit) return undefined
+              const liveEvidence = await this.extractEvidence(
+                '',
+                lockedTask.projectPath,
+                lockedTask.baseCommit,
+                executeRunId
+              )
+              return liveEvidence.workspaceSnapshotId
+            }
+          }))
       )
-      if (!accepted) return
+      if (!accepted) {
+        await this.sessionStore.addMessage(
+          taskId,
+          'system',
+          'action',
+          '🚫 最终待验收原子门禁失败：证据、人工指导或实时工作区在提交前发生变化。'
+        )
+        await this.sessionStore.failExecutingTaskRun(
+          taskId,
+          executeRunId,
+          'acceptance evidence changed before atomic commit',
+          { iterations: iteration, converged: false }
+        )
+        return
+      }
       await this.sessionStore.addMessage(
         taskId,
         'system',
@@ -1894,17 +2589,12 @@ ${reviewContext || '无'}
         `✅ AI 开发完成（${iteration} 轮迭代后收敛）。请进行人工最终验收：查看变更、运行测试、确认无误后点击"验收完成"，或选择回滚/提交。`
       )
     } else {
-      await this.sessionStore.updateTaskRunStatus(
+      const failed = await this.sessionStore.failExecutingTaskRun(
+        taskId,
         executeRunId,
-        'failed',
-        `达到最大迭代轮次 ${maxIterations}，仍有未解决问题`
+        `达到最大迭代轮次 ${maxIterations}，仍有未解决问题`,
+        { iterations: iteration, converged }
       )
-      await this.sessionStore.updateTaskRunResult(executeRunId, {
-        iterations: iteration,
-        converged,
-      })
-
-      const failed = await this.markTaskFailed(taskId)
       if (!failed) return
       await this.sessionStore.addMessage(
         taskId,
@@ -1919,37 +2609,120 @@ ${reviewContext || '无'}
 
   /**
    * 运行项目验证命令（build/lint/test/typecheck 等）。
-   * 返回每项的结果列表。
+   * 返回每项的结果列表；没有命令时必须由任务级显式 waiver 覆盖，否则 fail-closed。
    */
-  private async runVerification(
+  private async captureVerificationBaseline(
     projectPath: string,
-    taskId: string
-  ): Promise<VerificationResult[] | undefined> {
-    try {
-      const dbModule = await import('../../db.js')
-      const rows = await dbModule.query<{ commands: unknown }>(
-        'SELECT commands FROM verification_profiles WHERE project_path = ?',
-        [projectPath]
+    verificationProfileProjectPath: string | undefined,
+    taskId: string,
+    runId: string,
+    baseCommit: string
+  ): Promise<boolean> {
+    if (!verificationProfileProjectPath) {
+      await this.sessionStore.addMessage(
+        taskId,
+        'system',
+        'action',
+        '🚫 无法确定 Verification Profile 的源仓库身份，执行已阻止。'
       )
-      if (rows.length === 0) {
-        // 无配置 → 自动检测
-        return this.runAutoDetection(projectPath, taskId)
+      return false
+    }
+    const existing = await loadVerificationBaseline(taskId, baseCommit)
+    if (existing) {
+      const valid =
+        existing.projectPath === projectPath &&
+        existing.evidenceSha256 === computeVerificationBaselineSha256(existing)
+      if (!valid) {
+        await this.sessionStore.addMessage(
+          taskId,
+          'system',
+          'action',
+          '🚫 持久化 Verification 基线哈希或项目绑定无效，禁止使用受污染基线。'
+        )
+      }
+      return valid
+    }
+
+    const initialEvidence = await this.extractEvidence('', projectPath, baseCommit, runId)
+    if (!initialEvidence.workspaceSnapshotId || !initialEvidence.workspaceSnapshotManifest) {
+      await this.sessionStore.addMessage(
+        taskId,
+        'system',
+        'action',
+        '🚫 无法在 Agent 写入前生成 Verification 基线快照，执行已阻止。'
+      )
+      return false
+    }
+    const baselineRun = await this.runVerificationWithProfile(
+      projectPath,
+      verificationProfileProjectPath,
+      taskId,
+      null
+    )
+    const postEvidence = await this.extractEvidence('', projectPath, baseCommit, runId)
+    if (
+      !postEvidence.workspaceSnapshotId ||
+      postEvidence.workspaceSnapshotId !== initialEvidence.workspaceSnapshotId
+    ) {
+      await this.sessionStore.addMessage(
+        taskId,
+        'system',
+        'action',
+        `🚫 Verification 基线命令改写了工作区（${initialEvidence.workspaceSnapshotId} → ${postEvidence.workspaceSnapshotId || 'unknown'}）。为防止基线污染，Agent A 尚未启动；请清理现场并修复验证命令。`
+      )
+      return false
+    }
+    const results = bindBaselineVerificationResults(
+      baselineRun.results,
+      baselineRun.profile,
+      baseCommit,
+      initialEvidence.workspaceSnapshotId
+    )
+    const baseline = await saveVerificationBaseline({
+      taskId,
+      runId,
+      projectPath,
+      baseCommit,
+      workspaceSnapshotId: initialEvidence.workspaceSnapshotId,
+      profile: baselineRun.profile,
+      results
+    })
+    await recordTaskWorkspaceArtifactUsage(taskId, initialEvidence.workspaceSnapshotManifest)
+    await this.sessionStore.addMessage(
+      taskId,
+      'system',
+      'action',
+      `📏 Verification 基线已固定：profile=${baseline.profile.profileSha256}，base=${baseCommit}，snapshot=${baseline.workspaceSnapshotId}，命令=${results.length}。`
+    )
+    return true
+  }
+
+  private async runVerificationWithProfile(
+    projectPath: string,
+    verificationProfileProjectPath: string,
+    taskId: string,
+    verificationWaiver: TaskSession['verificationWaiver']
+  ): Promise<{ profile: VerificationProfileSnapshot; results: VerificationResult[] }> {
+    try {
+      const profile = await resolveVerificationProfile(
+        verificationProfileProjectPath,
+        projectPath
+      )
+      if (profile.commands.length === 0) {
+        return {
+          profile,
+          results: this.createVerificationCoverageResult(
+            verificationWaiver,
+            profile.source === 'stored'
+              ? 'Verification Profile 已配置但命令列表为空'
+              : '自动检测未发现可运行命令',
+            profile.profileSha256
+          )
+        }
       }
 
-      const rawCommands =
-        typeof rows[0].commands === 'string' ? JSON.parse(rows[0].commands) : rows[0].commands
-      if (!Array.isArray(rawCommands))
-        throw new Error('Verification profile commands must be an array')
-      const commands = rawCommands as Array<{
-        name: string
-        command: string
-        required: boolean
-        timeout: number
-      }>
-      if (commands.length === 0) return undefined
-
       const results: VerificationResult[] = []
-      for (const cmd of commands) {
+      for (const cmd of profile.commands) {
         if (this.isTaskStopped(taskId)) break
         results.push(
           await this.executeVerificationCommand(
@@ -1962,18 +2735,209 @@ ${reviewContext || '无'}
           )
         )
       }
-      return results
+      return { profile, results }
     } catch (error: unknown) {
+      const profile = buildVerificationProfileSnapshot('auto-detected', 'Invalid profile', 'error-v1', [])
+      return {
+        profile,
+        results: [
+          {
+            name: 'verification profile',
+            command: 'load verification profile',
+            passed: false,
+            output: error instanceof Error ? error.message : String(error),
+            duration: 0,
+            required: true,
+            failureKind: 'profile_error'
+          }
+        ]
+      }
+    }
+  }
+
+  private createVerificationCoverageResult(
+    waiver: TaskSession['verificationWaiver'],
+    reason: string,
+    profileSha256: string = waiver?.scope.profileSha256 || '0'.repeat(64)
+  ): VerificationResult[] {
+    if (waiver) {
+      const waiverSha256 = computeVerificationWaiverSha256(waiver)
+      if (!waiverSha256) {
+        return [
+          {
+            name: 'verification waiver',
+            command: 'validate explicit human waiver',
+            passed: false,
+            output: `${reason}；持久化验证豁免缺少有效的本机人工授权绑定。`,
+            duration: 0,
+            required: true,
+            failureKind: 'coverage_missing'
+          }
+        ]
+      }
       return [
         {
-          name: 'verification profile',
-          command: 'load verification profile',
-          passed: false,
-          output: error instanceof Error ? error.message : String(error),
+          name: 'verification waiver',
+          command: 'explicit human waiver',
+          passed: true,
+          output: `${reason}。人工显式豁免：${waiver.reason}`,
           duration: 0,
-          required: true,
-        },
+          required: false,
+          waived: true,
+          waiverId: waiver.id,
+          waiverSha256,
+          waiverAuditRequestId: waiver.auditRequestId,
+          profileSha256
+        }
       ]
+    }
+    return [
+      {
+        name: 'verification coverage',
+        command: 'configure Verification Profile or explicit waiver',
+        passed: false,
+        output: `${reason}；任务未提供显式验证豁免，禁止收敛。`,
+        duration: 0,
+        required: true,
+        failureKind: 'coverage_missing'
+      }
+    ]
+  }
+
+  private bindVerificationSnapshot(
+    results: VerificationResult[],
+    workspaceSnapshotId?: string
+  ): VerificationResult[] {
+    return results.map(result => ({ ...result, workspaceSnapshotId }))
+  }
+
+  /**
+   * 验证必须针对一份稳定快照。若第一次验证改变了受 Git 跟踪的工作区，控制面会
+   * 重新取证并仅重跑一次；第二次仍改变工作区则丢弃命令结果并强制阻断。
+   */
+  private async verifyStableWorkspace(
+    content: string,
+    projectPath: string,
+    verificationProfileProjectPath: string | undefined,
+    taskId: string,
+    runId: string,
+    baseCommit: string | undefined,
+    initialEvidence: WorkspaceEvidence,
+    verificationWaiver: TaskSession['verificationWaiver']
+  ): Promise<{
+    evidence: WorkspaceEvidence
+    verificationResults: VerificationResult[]
+    profile: VerificationProfileSnapshot
+  }> {
+    if (!verificationProfileProjectPath) {
+      const invalidProfile = buildVerificationProfileSnapshot(
+        'auto-detected',
+        'Missing source repository profile identity',
+        'error-v1',
+        []
+      )
+      return {
+        evidence: initialEvidence,
+        profile: invalidProfile,
+        verificationResults: [
+          {
+            name: 'verification profile identity',
+            command: 'resolve source repository profile',
+            passed: false,
+            output: '无法确定 Verification Profile 的源仓库身份。',
+            duration: 0,
+            required: true,
+            failureKind: 'profile_error',
+            workspaceSnapshotId: initialEvidence.workspaceSnapshotId
+          }
+        ]
+      }
+    }
+    const firstRun = await this.runVerificationWithProfile(
+      projectPath,
+      verificationProfileProjectPath,
+      taskId,
+      verificationWaiver
+    )
+    const firstResults = firstRun.results
+    const postVerificationEvidence = await this.extractEvidence(
+      content,
+      projectPath,
+      baseCommit,
+      runId
+    )
+    const initialSnapshot = initialEvidence.workspaceSnapshotId
+    const postSnapshot = postVerificationEvidence.workspaceSnapshotId
+
+    if (!initialSnapshot || !postSnapshot) {
+      return {
+        evidence: postVerificationEvidence,
+        profile: firstRun.profile,
+        verificationResults: this.bindVerificationSnapshot(
+          [
+            {
+              name: 'workspace snapshot',
+              command: 'capture workspace snapshot',
+              passed: false,
+              output: '无法生成稳定 workspaceSnapshotId，验证证据不能用于收敛。',
+              duration: 0,
+              required: true
+            }
+          ],
+          postSnapshot || initialSnapshot
+        )
+      }
+    }
+
+    if (initialSnapshot === postSnapshot) {
+      return {
+        evidence: postVerificationEvidence,
+        profile: firstRun.profile,
+        verificationResults: this.bindVerificationSnapshot(firstResults, postSnapshot)
+      }
+    }
+
+    await this.sessionStore.addMessage(
+      taskId,
+      'system',
+      'action',
+      `⚠️ Verification Profile 修改了工作区（${initialSnapshot} → ${postSnapshot}），控制面已重新取证并重跑一次验证。`
+    )
+    const secondRun = await this.runVerificationWithProfile(
+      projectPath,
+      verificationProfileProjectPath,
+      taskId,
+      verificationWaiver
+    )
+    const secondResults = secondRun.results
+    const finalEvidence = await this.extractEvidence(content, projectPath, baseCommit, runId)
+    const finalSnapshot = finalEvidence.workspaceSnapshotId
+
+    if (finalSnapshot && finalSnapshot === postSnapshot) {
+      return {
+        evidence: finalEvidence,
+        profile: secondRun.profile,
+        verificationResults: this.bindVerificationSnapshot(secondResults, finalSnapshot)
+      }
+    }
+
+    return {
+      evidence: finalEvidence,
+      profile: secondRun.profile,
+      verificationResults: this.bindVerificationSnapshot(
+        [
+          {
+            name: 'verification workspace mutation',
+            command: 'verify stable workspace snapshot',
+            passed: false,
+            output: `验证连续修改工作区，证据快照不稳定（${initialSnapshot} → ${postSnapshot} → ${finalSnapshot || 'unknown'}）。请修复验证命令或忽略其生成物。`,
+            duration: 0,
+            required: true,
+            failureKind: 'workspace_mutation'
+          }
+        ],
+        finalSnapshot
+      )
     }
   }
 
@@ -1998,116 +2962,89 @@ ${reviewContext || '无'}
                 '-ExecutionPolicy',
                 'Bypass',
                 '-Command',
-                '$spec = ConvertFrom-Json -InputObject $env:AI_FACTORY_VERIFICATION_ARGV; $command = [string]$spec.executable; [string[]]$commandArgs = @($spec.arguments); & $command $commandArgs; exit $LASTEXITCODE',
+                '$spec = ConvertFrom-Json -InputObject $env:AI_FACTORY_VERIFICATION_ARGV; $command = [string]$spec.executable; [string[]]$commandArgs = @($spec.arguments); & $command $commandArgs; exit $LASTEXITCODE'
               ],
               env: {
-                AI_FACTORY_VERIFICATION_ARGV: JSON.stringify({ executable, arguments: args }),
-              },
+                AI_FACTORY_VERIFICATION_ARGV: JSON.stringify({
+                  executable,
+                  arguments: args
+                })
+              }
             }
           : { executable, args, env: {} }
-      return await new Promise<VerificationResult>(resolveResult => {
-        let timedOut = false
-        let settled = false
-        const finish = (result: VerificationResult) => {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          if (this.verificationProcesses.get(taskId) === child) {
-            this.verificationProcesses.delete(taskId)
-            this.verificationAborters.delete(taskId)
-          }
-          resolveResult(result)
-        }
-        const child = execFile(
+      const controller = new AbortController()
+      const taskSignal = this.getTaskSignal(taskId)
+      const signal = AbortSignal.any([controller.signal, taskSignal])
+      this.verificationAborters.set(taskId, () => controller.abort())
+      try {
+        const result = await this.verificationSupervisor.run(
           execution.executable,
           execution.args,
           {
             cwd: projectPath,
-            encoding: 'utf-8',
-            maxBuffer: Math.min(
-              256 * 1024 * 1024,
-              Math.max(
-                10 * 1024 * 1024,
-                Math.max(
-                  getContentLimits().agents.A.inputChars,
-                  getContentLimits().agents.B.inputChars,
-                  getContentLimits().agents.C.inputChars
-                ) *
-                  4 +
-                  1024 * 1024
-              )
+            taskId,
+            signal,
+            totalTimeoutMs: timeout,
+            noProgressTimeoutMs: Math.min(
+              getRuntimeResourceLimits().verificationNoProgressTimeoutMs,
+              timeout
             ),
-            windowsHide: true,
-            env: { ...process.env, CI: process.env.CI || '1', ...execution.env },
-          },
-          (error, stdout, stderr) => {
-            const duration = Date.now() - start
-            if (!error) {
-              finish({
-                name,
-                command,
-                passed: true,
-                output: [stdout ? String(stdout) : '', stderr ? String(stderr) : '']
-                  .filter(Boolean)
-                  .join('\n')
-                  .trim(),
-                duration,
-                required,
-              })
-              return
-            }
-
-            const output = [
-              stdout ? String(stdout) : '',
-              stderr ? String(stderr) : '',
-              timedOut
-                ? `Verification timed out after ${timeout}ms`
-                : this.isTaskStopped(taskId)
-                  ? 'Verification cancelled because the task was stopped'
-                  : error.message,
-            ]
-              .filter(Boolean)
-              .join('\n')
-              .trim()
-            const failedResult = { name, command, passed: false, output, duration, required }
-            if (this.isTaskStopped(taskId)) {
-              setTimeout(() => finish(failedResult), 500)
-            } else {
-              finish(failedResult)
+            maxOutputBytes: getRuntimeResourceLimits().agentOutputBytes,
+            env: {
+              ...process.env,
+              CI: process.env.CI || '1',
+              ...execution.env
             }
           }
         )
-
-        this.verificationProcesses.set(taskId, child)
-        this.verificationAborters.set(taskId, () => {
-          terminateProcessTree(child)
-          setTimeout(
-            () =>
-              finish({
-                name,
-                command,
-                passed: false,
-                output: 'Verification cancelled because the task was stopped',
-                duration: Date.now() - start,
-                required,
-              }),
-            1000
-          )
-        })
-        const timer = setTimeout(() => {
-          if (child.exitCode !== null) return
-          timedOut = true
-          terminateProcessTree(child)
-          finish({
-            name,
-            command,
-            passed: false,
-            output: `Verification timed out after ${timeout}ms`,
-            duration: Date.now() - start,
-            required,
-          })
-        }, timeout)
-      })
+        return {
+          name,
+          command,
+          passed: true,
+          output: [result.stdout, result.stderr].filter(Boolean).join('\n').trim(),
+          duration: result.duration,
+          required
+        }
+      } catch (error: unknown) {
+        const supervised = error instanceof SupervisedProcessError ? error : undefined
+        let reason = error instanceof Error ? error.message : String(error)
+        let failureKind: VerificationFailureKind = 'process_exit'
+        if (supervised?.kind === 'aborted' || this.isTaskStopped(taskId)) {
+          reason = 'Verification cancelled because the task was stopped'
+          failureKind = 'aborted'
+        } else if (supervised?.kind === 'total_timeout') {
+          reason = `Verification total timeout after ${timeout}ms`
+          failureKind = 'total_timeout'
+        } else if (supervised?.kind === 'no_progress_timeout') {
+          reason = `Verification no-progress timeout after ${Math.min(getRuntimeResourceLimits().verificationNoProgressTimeoutMs, timeout)}ms`
+          failureKind = 'no_progress_timeout'
+        } else if (supervised?.kind === 'output_limit') {
+          reason = `Verification output exceeded ${getRuntimeResourceLimits().agentOutputBytes} bytes`
+          failureKind = 'output_limit'
+        } else if (
+          supervised?.kind === 'process_count_limit' ||
+          supervised?.kind === 'global_process_limit' ||
+          supervised?.kind === 'global_rss_limit' ||
+          supervised?.kind === 'rss_monitor_error'
+        ) {
+          reason = `Verification blocked by process resource containment: ${supervised.message}`
+          failureKind = 'resource_blocked'
+        }
+        return {
+          name,
+          command,
+          passed: false,
+          output: [supervised?.stdout, supervised?.stderr, reason]
+            .filter(Boolean)
+            .join('\n')
+            .trim(),
+          duration: Date.now() - start,
+          required,
+          failureKind
+        }
+      } finally {
+        if (this.verificationAborters.get(taskId)) this.verificationAborters.delete(taskId)
+      }
     } catch (error: unknown) {
       return {
         name,
@@ -2116,79 +3053,9 @@ ${reviewContext || '无'}
         output: error instanceof Error ? error.message : String(error),
         duration: Date.now() - start,
         required,
+        failureKind: 'invalid_command'
       }
     }
-  }
-
-  /**
-   * 自动检测项目类型并运行对应验证命令
-   */
-  private async runAutoDetection(
-    projectPath: string,
-    taskId: string
-  ): Promise<VerificationResult[] | undefined> {
-    const detectors: Array<{ name: string; file: string; command: string; timeout: number }> = [
-      { name: 'cargo test', file: 'Cargo.toml', command: 'cargo test', timeout: 300000 },
-      { name: 'go test', file: 'go.mod', command: 'go test ./...', timeout: 120000 },
-      {
-        name: 'pytest',
-        file: 'pyproject.toml',
-        command: 'python -m pytest',
-        timeout: 120000,
-      },
-    ]
-
-    const commands: Array<{ name: string; command: string; timeout: number }> = []
-
-    const packagePath = join(projectPath, 'package.json')
-    if (existsSync(packagePath)) {
-      try {
-        const pkg = JSON.parse(readFileSync(packagePath, 'utf-8')) as {
-          scripts?: Record<string, string>
-        }
-        for (const script of ['test', 'build', 'lint', 'typecheck']) {
-          if (pkg.scripts?.[script]) {
-            commands.push({
-              name: `npm ${script}`,
-              command: script === 'test' ? 'npm test' : `npm run ${script}`,
-              timeout: script === 'test' ? 120000 : 180000,
-            })
-          }
-        }
-      } catch (error: unknown) {
-        return [
-          {
-            name: 'package.json',
-            command: 'parse package.json',
-            passed: false,
-            output: error instanceof Error ? error.message : String(error),
-            duration: 0,
-            required: true,
-          },
-        ]
-      }
-    }
-
-    for (const det of detectors) {
-      if (!existsSync(join(projectPath, det.file))) continue
-      commands.push(det)
-    }
-
-    const results: VerificationResult[] = []
-    for (const cmd of commands) {
-      if (this.isTaskStopped(taskId)) break
-      results.push(
-        await this.executeVerificationCommand(
-          projectPath,
-          taskId,
-          cmd.name,
-          cmd.command,
-          true,
-          cmd.timeout
-        )
-      )
-    }
-    return results.length > 0 ? results : undefined
   }
 
   /**
@@ -2225,7 +3092,7 @@ ${reviewContext || '无'}
     return {
       issues: review.issues.map(issue => ({ ...issue })),
       suggestions: [...review.suggestions],
-      overallAssessment: review.overallAssessment,
+      overallAssessment: review.overallAssessment
     }
   }
 
@@ -2234,11 +3101,14 @@ ${reviewContext || '无'}
     content: string
   } {
     const guidance = session.messages.filter(
-      message => message.role === 'human' && message.metadata?.action === 'execution-guidance'
+      message =>
+        message.role === 'human' &&
+        message.metadata?.action === 'execution-guidance' &&
+        message.metadata?.provenance === 'local-control'
     )
     return {
       latestId: guidance.at(-1)?.id,
-      content: guidance.map(message => message.content).join('\n\n'),
+      content: guidance.map(message => message.content).join('\n\n')
     }
   }
 
@@ -2249,13 +3119,222 @@ ${reviewContext || '无'}
   }
 
   private formatVerificationEvidence(results?: VerificationResult[]): string {
-    if (!results?.length) return '未记录控制面独立验证结果。'
+    if (!results?.length) return 'FAIL | required | 未记录控制面独立验证结果，禁止收敛。'
     return results
       .map(
         result =>
-          `- ${result.passed ? 'PASS' : 'FAIL'} | ${result.required ? 'required' : 'optional'} | ${result.name} | ${result.duration}ms | ${result.command || '(command unavailable)'}`
+          `- ${result.waived ? 'WAIVED' : result.passed ? 'PASS' : 'FAIL'} | ${result.classification || 'unclassified'} | ${result.required ? 'required' : 'optional'} | ${result.name} | ${result.duration}ms | ${result.command || '(command unavailable)'} | profile=${result.profileSha256 || 'missing'} | version=${result.profileVersion || 'missing'} | base=${result.baseCommit || 'missing'} | snapshot=${result.workspaceSnapshotId || 'missing'}`
       )
       .join('\n')
+  }
+
+  private async isCodeReviewContextCurrent(
+    taskId: string,
+    expectedSnapshotId: string | undefined,
+    expectedGuidanceId: string | undefined
+  ): Promise<boolean> {
+    if (!expectedSnapshotId) return false
+    const session = await this.sessionStore.getTask(taskId)
+    if (!session?.projectPath) return false
+    const latestVersion = session.executionVersions.at(-1)
+    if (latestVersion?.workspaceSnapshotId !== expectedSnapshotId) return false
+    if (this.getExecutionGuidance(session).latestId !== expectedGuidanceId) return false
+    const liveEvidence = await this.extractEvidence(
+      '',
+      session.projectPath,
+      session.baseCommit,
+      latestVersion.runId
+    )
+    return liveEvidence.workspaceSnapshotId === expectedSnapshotId
+  }
+
+  private buildCodeReviewRetryPrompt(
+    session: TaskSession,
+    latestVersion: TaskSession['executionVersions'][number],
+    executionReport: string,
+    guidance: string
+  ): string {
+    return `请以只读方式审查本次任务从 base commit 到当前不可变工作区快照的真实变更。这是失败 reviewer 的单独重试；不要引用其他快照，也不要要求重新运行测试。
+
+## 原始需求
+${session.requirement}
+
+## 人工批准约束
+${session.humanApproval?.feedback || '无'}
+
+## 最新人工执行指导
+${guidance || '无'}
+
+## 控制面独立验证结果（权威证据）
+${this.formatVerificationEvidence(latestVersion.verificationResults)}
+
+## Workspace Snapshot ID
+${latestVersion.workspaceSnapshotId || '缺失'}
+
+## 执行报告
+${executionReport || latestVersion.report || '无'}
+
+## 变更文件
+${latestVersion.changedFiles || '无'}
+
+## Diff
+${latestVersion.diff || '无'}
+
+## 审查要求
+只报告本次 diff 引入或明确加重的实质问题。控制面验证为权威测试证据；不要因 reviewer 未重跑而报告“未经验证”。合并重复根因，纯偏好放 suggestions。每个 issue 的 rootCause 使用稳定短标识“文件#符号或配置项#被破坏的不变量”，不要包含严重度、行号或修复措辞。
+
+只输出一个合法 JSON 对象，不要 Markdown 或额外文字：
+${this.getStructuredReviewJsonSafetyRules()}
+{"issues":[{"severity":"critical|major|minor|info","rootCause":"稳定根因标识","file":"文件路径","line":1,"description":"问题描述","suggestion":"建议"}],"suggestions":[],"overallAssessment":"整体评估"}`
+  }
+
+  private async retryFailedCodeReviewer(
+    role: 'B' | 'C',
+    taskId: string,
+    runId: string,
+    iteration: number,
+    expectedSnapshotId: string | undefined,
+    expectedGuidanceId: string | undefined,
+    executionReport: string
+  ): Promise<CodeReviewAttempt> {
+    if (this.isRunLeaseLost(taskId, runId)) {
+      return { role, status: 'failed', hasIssues: false, issueCount: 0 }
+    }
+    if (!(await this.isCodeReviewContextCurrent(taskId, expectedSnapshotId, expectedGuidanceId))) {
+      return { role, status: 'stale', hasIssues: false, issueCount: 0 }
+    }
+    const session = await this.sessionStore.getTask(taskId)
+    const latestVersion = session?.executionVersions.at(-1)
+    const agent = await this.getAgentForTask(role, taskId)
+    if (!session || !latestVersion || !agent) {
+      return { role, status: 'failed', hasIssues: false, issueCount: 0 }
+    }
+
+    await this.sessionStore.addMessage(
+      taskId,
+      'system',
+      'action',
+      `${role} (${agent.name}) 审查失败；保持 snapshot=${expectedSnapshotId} 和既有 Verification Results，仅重试该 reviewer（不调用 A、不重跑验证）。`
+    )
+    try {
+      const result = await agent.execute(
+        this.buildCodeReviewRetryPrompt(
+          session,
+          latestVersion,
+          executionReport,
+          this.getExecutionGuidance(session).content
+        ),
+        {
+          taskId,
+          workingDirectory: session.projectPath,
+          readOnly: true,
+          timeout: 900_000,
+          signal: this.getTaskSignal(taskId),
+          invocation: {
+            phase: 'code_review_retry',
+            iteration,
+            runId,
+            sourceRoles: ['A']
+          }
+        }
+      )
+      this.assertRunLeaseActive(taskId, runId)
+      if (result.usage) {
+        await this.sessionStore.updateTokenUsage(
+          taskId,
+          role,
+          result.usage.inputTokens,
+          result.usage.outputTokens,
+          estimateModelCostUsd(agent.model, result.usage.inputTokens, result.usage.outputTokens)
+        )
+      }
+      if (!result.success || !result.content?.trim()) {
+        throw new Error(result.error || 'Reviewer retry returned no content')
+      }
+      const reviewContent = result.content.trim()
+      const codeReview = this.parseCodeReview(role, reviewContent)
+      if (!(await this.isCodeReviewContextCurrent(taskId, expectedSnapshotId, expectedGuidanceId))) {
+        return { role, status: 'stale', hasIssues: false, issueCount: 0 }
+      }
+      await this.sessionStore.addMessage(taskId, role, 'review', reviewContent)
+      await this.sessionStore.addCodeReview(taskId, {
+        ...codeReview,
+        runId,
+        workspaceSnapshotId: expectedSnapshotId,
+        guidanceSnapshotId: expectedGuidanceId,
+        version: latestVersion.version
+      })
+      return {
+        role,
+        status: 'success',
+        hasIssues: codeReview.issues.length > 0,
+        issueCount: codeReview.issues.length
+      }
+    } catch (error: unknown) {
+      if (this.isRunLeaseLost(taskId, runId)) {
+        return { role, status: 'failed', hasIssues: false, issueCount: 0 }
+      }
+      const message = error instanceof Error ? error.message : String(error)
+      await this.sessionStore.addMessage(
+        taskId,
+        'system',
+        'action',
+        `${role} reviewer-only retry 失败: ${message}`
+      )
+      return { role, status: 'failed', hasIssues: false, issueCount: 0 }
+    }
+  }
+
+  private async reconcileReviewerRun(
+    taskId: string,
+    runId: string,
+    snapshotId: string | undefined,
+    executionVersion: number
+  ): Promise<CodeIssue[]> {
+    let blockingIssues: CodeIssue[] = []
+    await this.sessionStore.reconcileCodeReviews(taskId, reviews => {
+      const currentReviews = reviews.filter(
+        review =>
+          review.runId === runId &&
+          review.workspaceSnapshotId === snapshotId &&
+          review.version === executionVersion &&
+          (review.agent === 'B' || review.agent === 'C') &&
+          !review.invalidatedAt
+      )
+      const previousReviews = reviews.filter(review => !currentReviews.includes(review))
+      const drafts: ReviewerReviewDraft[] = currentReviews.map(review => ({
+        role: review.agent as 'B' | 'C',
+        issues: review.issues,
+        suggestions: review.suggestions,
+        overallAssessment: review.overallAssessment
+      }))
+      const lifecycle = reconcileReviewerIssues(previousReviews, drafts, {
+        runId,
+        snapshotId,
+        executionVersion
+      })
+      blockingIssues = lifecycle.blockingIssues
+      return lifecycle.reviews
+    })
+    return blockingIssues
+  }
+
+  private async invalidateReviewerSnapshot(
+    taskId: string,
+    runId: string,
+    snapshotId: string | undefined,
+    reason: string
+  ): Promise<void> {
+    await this.sessionStore.reconcileCodeReviews(taskId, reviews =>
+      reviews.map(review =>
+        review.runId === runId &&
+        review.workspaceSnapshotId === snapshotId &&
+        (review.agent === 'B' || review.agent === 'C') &&
+        !review.invalidatedAt
+          ? { ...review, invalidatedAt: new Date(), invalidatedReason: reason }
+          : review
+      )
+    )
   }
 
   private getStructuredReviewJsonSafetyRules(): string {
@@ -2377,20 +3456,22 @@ ${humanFeedbackHistory || '无'}
       readOnly: true,
       maxTurns: 8,
       timeout: 900_000,
+      signal: this.getTaskSignal(session.id),
       invocation: {
         phase: 'plan_generation',
         iteration,
         runId,
-        sourceRoles: iteration === 1 ? ['human'] : ['B', 'C', 'human'],
-      },
+        sourceRoles: iteration === 1 ? ['human'] : ['B', 'C', 'human']
+      }
     }
     if (session.projectPath) {
       options.workingDirectory = session.projectPath
     }
 
     const result = await agentA.execute(prompt, options)
+    this.assertRunLeaseActive(session.id, runId)
     if (!result.success) {
-      throw new Error(`Claude Code 生成方案失败: ${result.error || '未返回错误详情'}`)
+      throw new Error(`Agent A (${agentA.name}) 生成方案失败: ${result.error || '未返回错误详情'}`)
     }
 
     // 保存 token 使用情况
@@ -2400,20 +3481,20 @@ ${humanFeedbackHistory || '无'}
         'A',
         result.usage.inputTokens,
         result.usage.outputTokens,
-        0
+        estimateModelCostUsd(agentA.model, result.usage.inputTokens, result.usage.outputTokens)
       )
     }
 
     const rawContent = result.content.trim()
     if (!rawContent) {
-      throw new Error('Claude Code 生成方案失败: 未返回有效内容')
+      throw new Error(`Agent A (${agentA.name}) 生成方案失败: 未返回有效内容`)
     }
     let content: string
     try {
       content = hydrateClaudePlanOutput(rawContent)
     } catch (error: unknown) {
       throw new Error(
-        `Claude Code 生成方案失败: ${error instanceof Error ? error.message : String(error)}`,
+        `Agent A (${agentA.name}) 生成方案失败: ${error instanceof Error ? error.message : String(error)}`,
         { cause: error }
       )
     }
@@ -2442,32 +3523,39 @@ ${content}`
           phase: 'plan_completion_repair',
           iteration,
           runId,
-          sourceRoles: ['A'],
-        },
+          sourceRoles: ['A']
+        }
       })
+      this.assertRunLeaseActive(session.id, runId)
       if (repairResult.usage) {
         await this.sessionStore.updateTokenUsage(
           session.id,
           'A',
           repairResult.usage.inputTokens,
           repairResult.usage.outputTokens,
-          0
+          estimateModelCostUsd(
+            agentA.model,
+            repairResult.usage.inputTokens,
+            repairResult.usage.outputTokens
+          )
         )
       }
       if (!repairResult.success || !repairResult.content.trim()) {
-        throw new Error(`Claude Code 方案补全失败: ${repairResult.error || '未返回有效内容'}`)
+        throw new Error(
+          `Agent A (${agentA.name}) 方案补全失败: ${repairResult.error || '未返回有效内容'}`
+        )
       }
       try {
         content = hydrateClaudePlanOutput(repairResult.content.trim())
       } catch (error: unknown) {
         throw new Error(
-          `Claude Code 方案补全失败: ${error instanceof Error ? error.message : String(error)}`,
+          `Agent A (${agentA.name}) 方案补全失败: ${error instanceof Error ? error.message : String(error)}`,
           { cause: error }
         )
       }
       completenessError = getPlanCompletenessError(content, previousPlans)
       if (completenessError) {
-        throw new Error(`Claude Code 方案补全失败: ${completenessError}`)
+        throw new Error(`Agent A (${agentA.name}) 方案补全失败: ${completenessError}`)
       }
     }
 
@@ -2478,7 +3566,7 @@ ${content}`
     // 尝试查找方案标题
     const planPatterns = [
       /#{1,3}\s*(?:完整开发方案|开发方案|方案|更新后的方案|优化后的方案)/i,
-      /---\s*\n\s*#{1,3}\s*(?:完整开发方案|开发方案|方案)/i,
+      /---\s*\n\s*#{1,3}\s*(?:完整开发方案|开发方案|方案)/i
     ]
 
     for (const pattern of planPatterns) {
@@ -2502,7 +3590,7 @@ ${content}`
 
     return {
       analysis: analysis || content,
-      plan: plan || content,
+      plan: plan || content
     }
   }
 
@@ -2535,7 +3623,7 @@ ${content}`
       const agent = await this.getAgentForTask(role, session.id)
       if (agent) {
         reviewPromises.push(
-          this.requestReviewFromAgent(
+          this.requestPlanReviewFromAgentWithRetry(
             session,
             agent,
             currentPlan.content,
@@ -2563,6 +3651,53 @@ ${content}`
       throw new Error(`方案审查失败：${failedCount}/${results.length} 个 reviewer 未返回有效结果`)
     }
     return results.filter((result): result is PlanReviewResult => Boolean(result))
+  }
+
+  private async requestPlanReviewFromAgentWithRetry(
+    session: TaskSession,
+    agent: AgentAdapter,
+    plan: string,
+    planVersion: number,
+    runId: string,
+    iteration: number
+  ): Promise<PlanReviewResult | null> {
+    const first = await this.requestReviewFromAgent(
+      session,
+      agent,
+      plan,
+      planVersion,
+      runId,
+      iteration
+    )
+    if (first) return first
+    if (this.isRunLeaseLost(session.id, runId)) return null
+
+    const freshSession = await this.sessionStore.getTask(session.id)
+    const latestPlan = freshSession?.planVersions.at(-1)
+    if (!freshSession || latestPlan?.version !== planVersion || latestPlan.content !== plan) {
+      await this.sessionStore.addMessage(
+        session.id,
+        'system',
+        'action',
+        `${agent.role} 方案 reviewer 重试已作废：候选方案版本发生变化。`
+      )
+      return null
+    }
+
+    await this.sessionStore.addMessage(
+      session.id,
+      'system',
+      'action',
+      `${agent.role} 方案审查失败；保持 planVersion=${planVersion}，仅重试该 reviewer，不调用 A 重新生成方案。`
+    )
+    return this.requestReviewFromAgent(
+      freshSession,
+      agent,
+      plan,
+      planVersion,
+      runId,
+      iteration
+    )
   }
 
   /**
@@ -2607,6 +3742,7 @@ ${content}`
         '  "issues": [',
         '    {',
         '      "severity": "critical|major|minor|info",',
+        '      "rootCause": "文件#符号或配置项#被破坏的不变量",',
         '      "file": "相关文件（可选）",',
         '      "description": "问题描述",',
         '      "suggestion": "修改建议（可选）"',
@@ -2616,7 +3752,8 @@ ${content}`
         '  "overallAssessment": "整体评估"',
         '}',
         '',
-        '如果没有发现实质问题，issues 必须为空数组。纯偏好或可选增强只放 suggestions，不要放 issues。',
+        '每个 issue 的 rootCause 必须是稳定短标识，格式建议为“文件#符号或配置项#被破坏的不变量”；不要包含严重度、行号或修复措辞。B/C 对同一根因应使用相同标识。',
+        '如果没有发现实质问题，issues 必须为空数组。纯偏好或可选增强只放 suggestions，不要放 issues。'
       ].join('\n')
 
       const result = await agent.execute(prompt, {
@@ -2624,13 +3761,15 @@ ${content}`
         workingDirectory: session.projectPath,
         readOnly: true,
         timeout: 600_000,
+        signal: this.getTaskSignal(taskId),
         invocation: {
           phase: 'plan_review',
           iteration,
           runId,
-          sourceRoles: ['A'],
-        },
+          sourceRoles: ['A']
+        }
       })
+      this.assertRunLeaseActive(taskId, runId)
       if (!result.success) {
         throw new Error(result.error || 'Reviewer 未返回成功结果')
       }
@@ -2642,7 +3781,7 @@ ${content}`
           agent.role as 'B' | 'C',
           result.usage.inputTokens,
           result.usage.outputTokens,
-          0
+          estimateModelCostUsd(agent.model, result.usage.inputTokens, result.usage.outputTokens)
         )
       }
 
@@ -2670,7 +3809,7 @@ ${content}`
 严格只输出一个 JSON 对象，不要 Markdown 或额外文字。severity 只能是 critical、major、minor、info；不得增加、删除或压缩原始实质问题；缺失的可选 file/suggestion 可以省略。
 
 目标结构：
-{"issues":[{"severity":"critical|major|minor|info","file":"可选","description":"问题描述","suggestion":"可选"}],"suggestions":["建议"],"overallAssessment":"整体评估"}
+{"issues":[{"severity":"critical|major|minor|info","rootCause":"稳定根因标识","file":"可选","description":"问题描述","suggestion":"可选"}],"suggestions":["建议"],"overallAssessment":"整体评估"}
 
 原始输出：
 ${reviewContent}`
@@ -2680,20 +3819,26 @@ ${reviewContent}`
             readOnly: true,
             maxTurns: 2,
             timeout: 300_000,
+            signal: this.getTaskSignal(taskId),
             invocation: {
               phase: 'plan_review_format_repair',
               iteration,
               runId,
-              sourceRoles: [agent.role],
-            },
+              sourceRoles: [agent.role]
+            }
           })
+          this.assertRunLeaseActive(taskId, runId)
           if (repaired.usage) {
             await this.sessionStore.updateTokenUsage(
               taskId,
               agent.role as 'B' | 'C',
               repaired.usage.inputTokens,
               repaired.usage.outputTokens,
-              0
+              estimateModelCostUsd(
+                agent.model,
+                repaired.usage.inputTokens,
+                repaired.usage.outputTokens
+              )
             )
           }
           if (!repaired.success || !repaired.content?.trim()) {
@@ -2716,7 +3861,7 @@ ${reviewContent}`
         )
         return {
           role: agent.role as 'B' | 'C',
-          ...this.compactStructuredReview(parsed),
+          ...this.compactStructuredReview(parsed)
         }
       } else {
         await this.sessionStore.addMessage(
@@ -2728,7 +3873,15 @@ ${reviewContent}`
         return null
       }
     } catch (error: unknown) {
-      console.error(`[Orchestrator] Review failed for agent ${agent.role}:`, error)
+      if (this.isRunLeaseLost(taskId, runId)) return null
+      logRuntimeError({
+        eventType: 'orchestrator.plan_review_failed',
+        taskId,
+        runId,
+        phase: 'plan_review',
+        error,
+        attributes: { operation: 'plan_review', role: agent.role }
+      })
       const errorMsg = error instanceof Error ? error.message : String(error)
       await this.sessionStore.addMessage(
         taskId,
@@ -2798,13 +3951,15 @@ ${reviews}
         readOnly: true,
         maxTurns: 4,
         timeout: 600_000,
+        signal: this.getTaskSignal(session.id),
         invocation: {
           phase: 'plan_decision',
           iteration,
           runId,
-          sourceRoles: currentReviews.map(review => review.role),
-        },
+          sourceRoles: currentReviews.map(review => review.role)
+        }
       })
+      this.assertRunLeaseActive(session.id, runId)
 
       // 保存 token 使用情况
       if (result.usage) {
@@ -2813,17 +3968,17 @@ ${reviews}
           'A',
           result.usage.inputTokens,
           result.usage.outputTokens,
-          0
+          estimateModelCostUsd(agentA.model, result.usage.inputTokens, result.usage.outputTokens)
         )
       }
 
       if (!result.success) {
-        throw new Error(`Claude Code 决策失败: ${result.error || '未返回错误详情'}`)
+        throw new Error(`Agent A (${agentA.name}) 决策失败: ${result.error || '未返回错误详情'}`)
       }
 
       const content = result.content.trim()
       if (!content) {
-        throw new Error('Claude Code 决策失败: 未返回有效内容')
+        throw new Error(`Agent A (${agentA.name}) 决策失败: 未返回有效内容`)
       }
 
       // 记录决策
@@ -2834,7 +3989,15 @@ ${reviews}
 
       return { converged }
     } catch (error: unknown) {
-      console.error(`[Orchestrator] Decision failed:`, error)
+      if (this.isRunLeaseLost(session.id, runId)) throw error
+      logRuntimeError({
+        eventType: 'orchestrator.plan_decision_failed',
+        taskId: session.id,
+        runId,
+        phase: 'plan_decision',
+        error,
+        attributes: { operation: 'plan_decision', iteration }
+      })
       const errorMsg = error instanceof Error ? error.message : String(error)
       await this.sessionStore.addMessage(session.id, 'system', 'action', `决策失败: ${errorMsg}`)
       throw error
@@ -2886,7 +4049,7 @@ ${reviews}
       /no more changes needed/i,
       /all issues resolved/i,
       /方案定稿/,
-      /已定稿/,
+      /已定稿/
     ]
 
     for (const pattern of convergePatterns) {
@@ -2906,7 +4069,7 @@ ${reviews}
       /建议继续/,
       /not yet converged/i,
       /needs further work/i,
-      /still has issues/i,
+      /still has issues/i
     ]
 
     for (const pattern of continuePatterns) {
@@ -2923,22 +4086,24 @@ ${reviews}
    * 清理任务相关的资源
    */
   cleanupTask(taskId: string): void {
-    const verificationProcess = this.verificationProcesses.get(taskId)
-    if (verificationProcess) terminateProcessTree(verificationProcess)
-    this.verificationProcesses.delete(taskId)
+    this.verificationAborters.get(taskId)?.()
+    this.verificationAborters.delete(taskId)
 
     // 清除停止标志
     this.stopTasks.delete(taskId)
+    this.taskAbortControllers.delete(taskId)
 
     // 清理 Agent 适配器中的会话 ID
     for (const [, agent] of this.agents) {
       agent.clearSession?.(taskId)
+      agent.clearTaskCancellation?.(taskId)
     }
 
     const cachedAgents = this.taskAgents.get(taskId)
     if (cachedAgents) {
       for (const [, cached] of cachedAgents) {
         cached.agent.clearSession?.(taskId)
+        cached.agent.clearTaskCancellation?.(taskId)
       }
       this.taskAgents.delete(taskId)
     }
@@ -2947,3 +4112,4 @@ ${reviews}
 
 // 导出单例
 export const orchestrator = new AgentOrchestrator()
+orchestrator.bindLeaseLossEvents()

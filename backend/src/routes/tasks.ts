@@ -5,25 +5,83 @@
  */
 
 import { Router, Request, Response } from 'express'
+import { randomUUID } from 'crypto'
 import { existsSync, realpathSync, statSync } from 'fs'
-import { sessionManager } from '../services/session/session-manager.js'
+import {
+  ProjectOperationConflictError,
+  sessionManager
+} from '../services/session/session-manager.js'
 import { orchestrator } from '../services/session/agent-orchestrator.js'
 import { success, error } from '../utils/result.js'
 import { isValidProjectPath } from '../utils/paths.js'
-import { getSafeErrorMessage } from '../utils/http.js'
+import { getErrorStatus, getSafeErrorMessage } from '../utils/http.js'
 import type {
   CodeIssue,
   FinalPlan,
   HumanApproval,
   TaskSession,
   TaskStatus,
+  TaskPathPolicy,
+  VerificationWaiver
 } from '../types/session.js'
 import {
   countCharacters,
   getContentLimits,
-  getTextLimitError,
+  getTextLimitError
 } from '../services/content-limit-service.js'
-import { getTaskMonitoring } from '../services/agent-invocation-service.js'
+import {
+  getTaskMonitoring,
+  listTaskAgentQueueEntries
+} from '../services/agent-invocation-service.js'
+import { hasAgentInvocationCapacity } from '../services/resource-governor.js'
+import {
+  getDefaultTaskResourceBudget,
+  getTaskResourceBudgetSnapshot,
+  listTaskResourceBudgetEvents,
+  listTaskWorkspaceArtifactLedger
+} from '../services/task-resource-budget-service.js'
+import { getRequestId } from '../security/request-context.js'
+import {
+  listTaskAuditEvents,
+  listTaskAuthorizations
+} from '../services/task-audit-service.js'
+import {
+  buildEvidenceManifest,
+  collectWorkspaceArtifacts
+} from '../services/evidence-bundle-service.js'
+import { listTaskLeaseEvidence } from '../services/durable-run-lease-service.js'
+import {
+  getVerificationProfileProjectPath,
+  listTaskVerificationBaselines,
+  resolveVerificationProfile
+} from '../services/verification-baseline-service.js'
+import {
+  collectTaskImportedEvidenceArtifacts,
+  listTaskImportedEvidence,
+  TASK_HISTORY_STORAGE_VERSION
+} from '../services/task-history-store.js'
+import {
+  ImportPackageIntegrityError,
+  importTaskAtomically
+} from '../services/task-import-service.js'
+import {
+  evaluateRiskPolicy,
+  getActiveRiskPolicy,
+  getTaskTemplate,
+  listTaskPolicyDecisions,
+  normalizeTaskRiskContext,
+  type TaskRiskContext
+} from '../services/risk-policy-service.js'
+import { calculateReviewEfficiency } from '../services/review-efficiency-service.js'
+import {
+  cleanupTaskWorktree,
+  createTaskWorktree,
+  getTaskWorktree
+} from '../services/task-worktree-service.js'
+import {
+  logRuntimeError,
+  logRuntimeWarning
+} from '../services/observability/runtime-log.js'
 
 const router = Router()
 
@@ -48,7 +106,7 @@ export const VALID_STATUSES: TaskStatus[] = [
   'awaiting_acceptance',
   'completed',
   'failed',
-  'cancelled',
+  'cancelled'
 ]
 export function isValidStatus(status: string): status is TaskStatus {
   return VALID_STATUSES.includes(status as TaskStatus)
@@ -65,11 +123,21 @@ export const EXECUTION_START_STATUSES: TaskStatus[] = [
   'approved',
   'reviewing',
   'awaiting_acceptance',
-  'failed',
+  'failed'
 ]
 
 export function canStartExecutionFromStatus(status: TaskStatus): boolean {
   return EXECUTION_START_STATUSES.includes(status)
+}
+
+/**
+ * plan_ready 通常必须先由人工批准。唯一例外是已显式开启无人值守执行的任务，
+ * 允许从该持久化暂停点恢复，避免服务重启或启动竞争导致任务永久卡住。
+ */
+export function canStartTaskExecution(
+  task: Pick<TaskSession, 'status' | 'autoExecute'>
+): boolean {
+  return canStartExecutionFromStatus(task.status) || (task.autoExecute && task.status === 'plan_ready')
 }
 
 interface CreateTaskBody {
@@ -77,11 +145,18 @@ interface CreateTaskBody {
   description?: string
   requirement: string
   autoExecute?: boolean
+  directExecutionRiskAccepted?: boolean
   ultracode?: boolean
   workflow?: boolean
   projectName?: string
   projectPath?: string
   branch?: string
+  pathPolicy?: TaskPathPolicy
+  verificationWaiver?: { reason: string; expiresAt: string }
+  riskContext?: TaskRiskContext
+  templateId?: string
+  formStartedAt?: string
+  workspaceMode?: 'strict_branch' | 'worktree'
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -93,11 +168,53 @@ interface ImportedTaskData {
   requirement: string
   description?: string
   autoExecute?: boolean
+  directExecutionRiskAccepted?: boolean
   ultracode?: boolean
   workflow?: boolean
   projectName?: string
   projectPath?: string
   branch?: string
+  pathPolicy?: TaskPathPolicy
+  verificationWaiver?: { reason: string; expiresAt: string }
+}
+
+const EMPTY_PATH_POLICY: TaskPathPolicy = { allow: [], deny: [] }
+
+function normalizePolicyPattern(pattern: string): string {
+  return pattern.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+}
+
+export function getTaskPathPolicyValidationError(value: unknown): string | null {
+  if (value === undefined) return null
+  if (!isRecord(value)) return 'pathPolicy must be an object'
+  for (const key of ['allow', 'deny'] as const) {
+    const patterns = value[key]
+    if (!Array.isArray(patterns)) return `pathPolicy.${key} must be an array`
+    if (patterns.length > 50) return `pathPolicy.${key} must contain at most 50 patterns`
+    for (const pattern of patterns) {
+      if (typeof pattern !== 'string' || !pattern.trim() || pattern.length > 500) {
+        return `Each pathPolicy.${key} pattern must be a non-empty string of at most 500 characters`
+      }
+      const normalized = normalizePolicyPattern(pattern)
+      if (
+        normalized.startsWith('/') ||
+        /^[a-zA-Z]:\//.test(normalized) ||
+        normalized.split('/').includes('..') ||
+        normalized.includes('\0')
+      ) {
+        return `pathPolicy.${key} patterns must be repository-relative and cannot contain ..`
+      }
+    }
+  }
+  return null
+}
+
+function normalizeTaskPathPolicy(value: TaskPathPolicy | undefined): TaskPathPolicy {
+  if (!value) return { ...EMPTY_PATH_POLICY, allow: [], deny: [] }
+  return {
+    allow: value.allow.map(normalizePolicyPattern),
+    deny: value.deny.map(normalizePolicyPattern)
+  }
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -125,7 +242,7 @@ function parseHumanApproval(value: unknown): HumanApproval | null {
   return {
     approved: value.approved,
     ...(typeof value.feedback === 'string' ? { feedback: value.feedback } : {}),
-    timestamp,
+    timestamp
   }
 }
 
@@ -158,23 +275,98 @@ export function validateCreateTaskBody(value: unknown): string | null {
     ['projectName', 255],
     ['projectPath', 500],
     ['branch', 100],
+    ['templateId', 20],
+    ['formStartedAt', 64]
   ] as const) {
     if (invalidOptionalString(value, key, maxLength)) {
       return `${key} must be a string of at most ${maxLength} characters`
     }
   }
-  for (const key of ['autoExecute', 'ultracode', 'workflow'] as const) {
+  for (const key of [
+    'autoExecute',
+    'directExecutionRiskAccepted',
+    'ultracode',
+    'workflow'
+  ] as const) {
     if (value[key] !== undefined && typeof value[key] !== 'boolean') {
       return `${key} must be boolean`
+    }
+  }
+  if (
+    value.workspaceMode !== undefined &&
+    value.workspaceMode !== 'strict_branch' &&
+    value.workspaceMode !== 'worktree'
+  ) {
+    return 'workspaceMode must be strict_branch or worktree'
+  }
+  if (
+    value.workspaceMode === 'worktree' &&
+    (typeof value.projectPath !== 'string' || value.projectPath.trim().length === 0)
+  ) {
+    return 'projectPath is required when workspaceMode is worktree'
+  }
+  const pathPolicyError = getTaskPathPolicyValidationError(value.pathPolicy)
+  if (pathPolicyError) return pathPolicyError
+  if (value.verificationWaiver !== undefined) {
+    if (!isRecord(value.verificationWaiver)) return 'verificationWaiver must be an object'
+    const reason = value.verificationWaiver.reason
+    if (typeof reason !== 'string' || reason.trim().length < 10 || reason.length > 1000) {
+      return 'verificationWaiver.reason must be a string between 10 and 1000 characters'
+    }
+    const expiresAt = value.verificationWaiver.expiresAt
+    const expiryTime = typeof expiresAt === 'string' ? new Date(expiresAt).getTime() : Number.NaN
+    const now = Date.now()
+    if (
+      !Number.isFinite(expiryTime) ||
+      expiryTime <= now ||
+      expiryTime > now + 30 * 24 * 60 * 60 * 1000
+    ) {
+      return 'verificationWaiver.expiresAt must be a future ISO timestamp within 30 days'
+    }
+    if (typeof value.projectPath !== 'string' || !value.projectPath.trim()) {
+      return 'verificationWaiver requires projectPath for exact profile scope'
     }
   }
   if (
     value.autoExecute === true &&
     (typeof value.projectPath !== 'string' || !value.projectPath.trim())
   ) {
-    return 'projectPath is required when autoExecute is enabled'
+    return 'projectPath is required when unattended autoExecute is enabled'
+  }
+  if (value.autoExecute === true && value.directExecutionRiskAccepted !== true) {
+    return 'directExecutionRiskAccepted=true is required when unattended autoExecute is enabled'
+  }
+  if (value.autoExecute === true && value.riskContext === undefined) {
+    return 'riskContext is required when unattended autoExecute is enabled'
+  }
+  if (value.riskContext !== undefined) {
+    try {
+      normalizeTaskRiskContext(value.riskContext)
+    } catch (err: unknown) {
+      return err instanceof Error ? err.message : 'riskContext is invalid'
+    }
+  }
+  if (value.templateId !== undefined && !/^\d{1,19}$/.test(String(value.templateId))) {
+    return 'templateId must be a positive BIGINT string'
+  }
+  if (value.formStartedAt !== undefined) {
+    const started =
+      typeof value.formStartedAt === 'string'
+        ? new Date(value.formStartedAt).getTime()
+        : Number.NaN
+    const now = Date.now()
+    if (!Number.isFinite(started) || started > now + 60_000 || started < now - 24 * 60 * 60 * 1000) {
+      return 'formStartedAt must be an ISO timestamp within the last 24 hours'
+    }
   }
   return null
+}
+
+export function normalizeImportedTaskData(value: ImportedTaskData): ImportedTaskData {
+  const taskData = { ...value }
+  delete taskData.directExecutionRiskAccepted
+  delete taskData.verificationWaiver
+  return { ...taskData, autoExecute: false }
 }
 
 function isExistingAllowedProjectPath(projectPath?: string): projectPath is string {
@@ -227,7 +419,7 @@ export function getReviewResumeState(
   const pausedRun = runs.find(run => run.status === 'paused' && run.runType === 'execute')
   const currentIssues = pausedRun
     ? task.codeReviews
-        .filter(review => review.runId === pausedRun.id)
+        .filter(review => review.runId === pausedRun.id && !review.invalidatedAt)
         .flatMap(review => review.issues)
         .filter(issue => issue.source !== 'verification')
     : []
@@ -296,7 +488,7 @@ router.get('/', async (req: Request, res: Response) => {
         projectPath,
         search,
         page,
-        limit,
+        limit
       })
       res.json(success(result))
     } else {
@@ -349,11 +541,18 @@ router.post('/', async (req: Request, res: Response) => {
       description,
       requirement,
       autoExecute,
+      directExecutionRiskAccepted,
       ultracode,
       workflow,
       projectName,
       projectPath,
       branch,
+      pathPolicy,
+      verificationWaiver,
+      riskContext,
+      templateId,
+      formStartedAt,
+      workspaceMode
     } = req.body as CreateTaskBody
 
     const normalizedProjectPath = projectPath?.trim() || undefined
@@ -373,6 +572,75 @@ router.post('/', async (req: Request, res: Response) => {
     const canonicalProjectPath = normalizedProjectPath
       ? realpathSync.native(normalizedProjectPath)
       : undefined
+    if (workspaceMode === 'worktree' && !canonicalProjectPath) {
+      res.status(400).json(error('A non-empty project path is required for worktree mode'))
+      return
+    }
+    const normalizedPathPolicy = normalizeTaskPathPolicy(pathPolicy)
+    const requestId = getRequestId(res)
+    if (templateId) {
+      const template = await getTaskTemplate(templateId)
+      if (!template?.enabled) {
+        res.status(400).json(error('Task template does not exist or is disabled'))
+        return
+      }
+    }
+    const profile = canonicalProjectPath
+      ? await resolveVerificationProfile(canonicalProjectPath)
+      : undefined
+    let persistedWaiver: VerificationWaiver | null = null
+    if (verificationWaiver && canonicalProjectPath) {
+      if (!profile) throw new Error('Verification profile could not be resolved')
+      if (profile.commands.length > 0) {
+        res.status(400).json(
+          error('Verification coverage waiver is allowed only when the exact profile has no commands')
+        )
+        return
+      }
+      persistedWaiver = {
+        id: randomUUID(),
+        reason: verificationWaiver.reason.trim(),
+        approvedBy: 'human',
+        actor: { type: 'human', label: 'local-user' },
+        approvedAt: new Date(),
+        expiresAt: new Date(verificationWaiver.expiresAt),
+        scope: { kind: 'verification-coverage', profileSha256: profile.profileSha256 },
+        auditRequestId: requestId
+      }
+    }
+
+    const policy = await getActiveRiskPolicy()
+    const defaultBudget = getDefaultTaskResourceBudget()
+    const normalizedRiskContext = riskContext
+      ? normalizeTaskRiskContext(riskContext)
+      : {
+          expectedPaths: normalizedPathPolicy.allow,
+          expectedChangedFiles: 0,
+          expectedChangedBytes: 0
+        }
+    const riskDecision = evaluateRiskPolicy(policy, {
+      repositoryPath: canonicalProjectPath,
+      pathPolicy: normalizedPathPolicy,
+      riskContext: normalizedRiskContext,
+      verificationCommandCount:
+        profile?.commands.filter(command => command.required !== false).length || 0,
+      hasVerificationWaiver: Boolean(persistedWaiver),
+      budget: {
+        estimatedCostUsd: defaultBudget.estimatedCostUsd,
+        wallClockMs: defaultBudget.wallClockMs,
+        artifactBytes: defaultBudget.artifactBytes
+      },
+      requestedDirectExecution: autoExecute === true
+    })
+    if (autoExecute && !riskDecision.directExecutionAllowed) {
+      res.status(409).json(
+        error(
+          `风险策略 v${riskDecision.policyVersion} 要求人工批准：${riskDecision.reasons.join('；')}`
+        )
+      )
+      return
+    }
+    const formStartMs = formStartedAt ? new Date(formStartedAt).getTime() : undefined
 
     const task = await sessionManager.createTask(
       name.trim(),
@@ -383,11 +651,202 @@ router.post('/', async (req: Request, res: Response) => {
       workflow ?? false,
       projectName?.trim() || undefined,
       canonicalProjectPath,
-      branch?.trim() || undefined
+      branch?.trim() || undefined,
+      normalizedPathPolicy,
+      persistedWaiver,
+      {
+        requestId,
+        actorLabel: 'local-user',
+        directExecutionRiskAccepted,
+        source: 'api',
+        riskDecision,
+        templateId,
+        creationDurationMs:
+          formStartMs === undefined ? undefined : Math.max(0, Date.now() - formStartMs)
+      }
     )
+    if (workspaceMode === 'worktree') {
+      try {
+        if (!canonicalProjectPath) throw new Error('Worktree source project path is missing')
+        const worktree = await createTaskWorktree({
+          taskId: task.id,
+          sourceProjectPath: canonicalProjectPath,
+          branch: branch?.trim() || 'main',
+          requestId
+        })
+        task.workspaceMode = 'worktree'
+        task.sourceProjectPath = worktree.sourceProjectPath
+        task.worktreePath = worktree.worktreePath
+        task.projectPath = worktree.worktreePath
+        task.baseCommit = worktree.baseCommit
+      } catch (worktreeError) {
+        try {
+          await cleanupTaskWorktree({
+            taskId: task.id,
+            requestId: `${requestId}:compensate`,
+            force: true
+          })
+        } finally {
+          await sessionManager.deleteTask(task.id)
+        }
+        throw worktreeError
+      }
+    }
     res.status(201).json(success(task))
   } catch (err: unknown) {
-    res.status(500).json(error(getSafeErrorMessage(err, 'Failed to create task')))
+    res
+      .status(getErrorStatus(err))
+      .json(error(getSafeErrorMessage(err, 'Failed to create task')))
+  }
+})
+
+router.get('/:id/worktree', async (req: Request, res: Response) => {
+  try {
+    const taskId = req.params.id as string
+    if (!isValidTaskId(taskId)) {
+      res.status(400).json(error('Invalid task ID format'))
+      return
+    }
+    const task = await sessionManager.getTask(taskId)
+    if (!task) {
+      res.status(404).json(error('Task not found'))
+      return
+    }
+    res.json(success(await getTaskWorktree(taskId)))
+  } catch (err: unknown) {
+    res.status(500).json(error(getSafeErrorMessage(err, 'Failed to load task worktree')))
+  }
+})
+
+router.post('/:id/worktree/cleanup', async (req: Request, res: Response) => {
+  try {
+    const taskId = req.params.id as string
+    if (!isValidTaskId(taskId)) {
+      res.status(400).json(error('Invalid task ID format'))
+      return
+    }
+    if (!isRecord(req.body) || req.body.confirm !== true) {
+      res.status(400).json(error('confirm=true is required for worktree cleanup'))
+      return
+    }
+    const record = await cleanupTaskWorktree({
+      taskId,
+      requestId: getRequestId(res),
+      force: req.body.force === true
+    })
+    res.json(success(record))
+  } catch (err: unknown) {
+    const status =
+      err && typeof err === 'object' && 'statusCode' in err ? Number(err.statusCode) : 500
+    res.status(status).json(error(getSafeErrorMessage(err, 'Failed to clean task worktree')))
+  }
+})
+
+/** GET /tasks/:id/verification-baselines - immutable baseline evidence for UI/export. */
+router.get('/:id/verification-baselines', async (req: Request, res: Response) => {
+  try {
+    const taskId = req.params.id as string
+    if (!isValidTaskId(taskId)) {
+      res.status(400).json(error('Invalid task ID format'))
+      return
+    }
+    const task = await sessionManager.getTask(taskId)
+    if (!task) {
+      res.status(404).json(error('Task not found'))
+      return
+    }
+    res.json(success(await listTaskVerificationBaselines(taskId)))
+  } catch (err: unknown) {
+    res.status(500).json(error(getSafeErrorMessage(err, 'Failed to fetch verification baselines')))
+  }
+})
+
+/** PUT /tasks/:id/verification-waiver - grant an expiring exact-profile coverage waiver. */
+router.put('/:id/verification-waiver', async (req: Request, res: Response) => {
+  try {
+    const taskId = req.params.id as string
+    if (!isValidTaskId(taskId)) {
+      res.status(400).json(error('Invalid task ID format'))
+      return
+    }
+    const task = await sessionManager.getTask(taskId)
+    if (!task) {
+      res.status(404).json(error('Task not found'))
+      return
+    }
+    const verificationProfileProjectPath = getVerificationProfileProjectPath(task)
+    if (!verificationProfileProjectPath) {
+      res.status(400).json(error('Task projectPath is required for exact profile scope'))
+      return
+    }
+    const reason = isRecord(req.body) ? req.body.reason : undefined
+    const expiresAt = isRecord(req.body) ? req.body.expiresAt : undefined
+    const expiryTime = typeof expiresAt === 'string' ? new Date(expiresAt).getTime() : Number.NaN
+    const now = Date.now()
+    if (typeof reason !== 'string' || reason.trim().length < 10 || reason.length > 1000) {
+      res.status(400).json(error('reason must be a string between 10 and 1000 characters'))
+      return
+    }
+    if (
+      !Number.isFinite(expiryTime) ||
+      expiryTime <= now ||
+      expiryTime > now + 30 * 24 * 60 * 60 * 1000
+    ) {
+      res.status(400).json(error('expiresAt must be a future ISO timestamp within 30 days'))
+      return
+    }
+    const profile = await resolveVerificationProfile(
+      verificationProfileProjectPath,
+      task.projectPath || verificationProfileProjectPath
+    )
+    if (profile.commands.length > 0) {
+      res.status(409).json(
+        error('Verification coverage waiver is allowed only when the exact profile has no commands')
+      )
+      return
+    }
+    const requestId = getRequestId(res)
+    const waiver: VerificationWaiver = {
+      id: randomUUID(),
+      reason: reason.trim(),
+      approvedBy: 'human',
+      actor: { type: 'human', label: 'local-user' },
+      approvedAt: new Date(),
+      expiresAt: new Date(expiresAt as string),
+      scope: { kind: 'verification-coverage', profileSha256: profile.profileSha256 },
+      auditRequestId: requestId
+    }
+    await sessionManager.setVerificationWaiver(taskId, waiver, {
+      requestId,
+      actorLabel: 'local-user'
+    })
+    res.json(success((await sessionManager.getTask(taskId))?.verificationWaiver || null))
+  } catch (err: unknown) {
+    const message = getSafeErrorMessage(err, 'Failed to save verification waiver')
+    res.status(message.includes('active') ? 409 : 500).json(error(message))
+  }
+})
+
+/** DELETE /tasks/:id/verification-waiver - revoke without erasing its audit history. */
+router.delete('/:id/verification-waiver', async (req: Request, res: Response) => {
+  try {
+    const taskId = req.params.id as string
+    if (!isValidTaskId(taskId)) {
+      res.status(400).json(error('Invalid task ID format'))
+      return
+    }
+    if (!(await sessionManager.getTask(taskId))) {
+      res.status(404).json(error('Task not found'))
+      return
+    }
+    await sessionManager.setVerificationWaiver(taskId, null, {
+      requestId: getRequestId(res),
+      actorLabel: 'local-user'
+    })
+    res.json(success(null))
+  } catch (err: unknown) {
+    const message = getSafeErrorMessage(err, 'Failed to revoke verification waiver')
+    res.status(message.includes('active') ? 409 : 500).json(error(message))
   }
 })
 
@@ -418,8 +877,21 @@ router.delete('/:id', async (req: Request, res: Response) => {
       res.status(409).json(error('Active task cannot be deleted. Stop it first.'))
       return
     }
+    const worktree = await getTaskWorktree(taskId)
+    if (worktree && worktree.state !== 'removed') {
+      res.status(409).json(error('Managed worktree must be cleaned before deleting the task.'))
+      return
+    }
 
-    await sessionManager.deleteTask(taskId)
+    const deleteResult = await sessionManager.deleteTask(taskId)
+    if (deleteResult === 'not_found') {
+      res.status(404).json(error('Task not found'))
+      return
+    }
+    if (deleteResult === 'active') {
+      res.status(409).json(error('Active task cannot be deleted. Stop it first.'))
+      return
+    }
     res.json(success({ deleted: true }))
   } catch (err: unknown) {
     res.status(500).json(error(getSafeErrorMessage(err, 'Failed to delete task')))
@@ -459,6 +931,10 @@ router.post('/:id/plan', async (req: Request, res: Response) => {
       res.status(409).json(error('Task already has an active run'))
       return
     }
+    if (!hasAgentInvocationCapacity('A')) {
+      res.status(429).json(error('Agent capacity is currently exhausted; retry later'))
+      return
+    }
 
     if (retryingFailedPlan) {
       const reset = await sessionManager.transitionStatus(taskId, ['failed'], 'planning')
@@ -475,12 +951,18 @@ router.post('/:id/plan', async (req: Request, res: Response) => {
       completion = orchestrator.startPlanLoop(taskId)
     } catch (err) {
       if (retryingFailedPlan) {
-        await sessionManager.transitionStatus(taskId, ['planning'], 'failed')
+        await sessionManager.transitionStatus(taskId, ['planning', 'plan_ready'], 'failed')
       }
       throw err
     }
     completion.catch(async err => {
-      console.error('[Tasks] Plan loop failed:', err)
+      logRuntimeError({
+        eventType: 'task.plan_loop_failed',
+        taskId,
+        phase: 'plan',
+        error: err,
+        attributes: { operation: 'plan_loop' }
+      })
       try {
         await sessionManager.addMessage(
           taskId,
@@ -488,9 +970,15 @@ router.post('/:id/plan', async (req: Request, res: Response) => {
           'action',
           `方案生成失败: ${err instanceof Error ? err.message : String(err)}`
         )
-        await sessionManager.transitionStatus(taskId, ['planning'], 'failed')
+        await sessionManager.transitionStatus(taskId, ['planning', 'plan_ready'], 'failed')
       } catch (e) {
-        console.error('[Tasks] Failed to update task status after plan loop error:', e)
+        logRuntimeWarning({
+          eventType: 'task.plan_failure_persistence_failed',
+          taskId,
+          phase: 'plan',
+          error: e,
+          attributes: { operation: 'persist_plan_failure' }
+        })
       }
     })
 
@@ -581,15 +1069,15 @@ router.post('/:id/approve', async (req: Request, res: Response) => {
       return
     }
 
-    if (approved && task.autoExecute && !isExistingAllowedProjectPath(task.projectPath)) {
-      res.status(400).json(error('Auto-execution requires an existing allowed project path'))
-      return
-    }
-
     const approvalSaved = await sessionManager.saveHumanApproval(taskId, {
       approved,
       feedback: typeof feedback === 'string' ? feedback.trim() : undefined,
-      timestamp: new Date(),
+      timestamp: new Date()
+    }, {
+      requestId: getRequestId(res),
+      actorLabel: 'local-user',
+      planContent: task.finalPlan?.content,
+      downgradeUnattended: approved && task.autoExecute
     })
     if (!approvalSaved) {
       res.status(409).json(error('Task status changed before approval was saved'))
@@ -597,43 +1085,9 @@ router.post('/:id/approve', async (req: Request, res: Response) => {
     }
 
     if (approved) {
-      // 批准：状态已由 saveHumanApproval 改为 approved
-      // 若开启自动执行，立即启动执行循环；否则等待用户手动 /execute
+      // 批准：状态已由 saveHumanApproval 改为 approved。
+      // 对无人值守任务执行人工批准，会原子恢复为人工模式并停在 approved。
       orchestrator.emit('plan:approved', taskId)
-      if (task.autoExecute) {
-        const transitioned = await sessionManager.transitionStatus(
-          taskId,
-          ['approved'],
-          'executing'
-        )
-        if (!transitioned) {
-          res.status(409).json(error('Task status changed before execution could start'))
-          return
-        }
-        let completion: Promise<void>
-        try {
-          completion = orchestrator.startDevelopmentLoop(taskId, task.projectPath)
-        } catch (err) {
-          await sessionManager.transitionStatus(taskId, ['executing'], 'approved')
-          throw err
-        }
-        completion.catch(async err => {
-          console.error('[Tasks] Auto-execute after approval failed:', err)
-          await sessionManager
-            .transitionStatus(taskId, ['executing', 'reviewing'], 'failed')
-            .catch(() => {})
-          try {
-            await sessionManager.addMessage(
-              taskId,
-              'system',
-              'action',
-              `执行失败: ${err.message || '未知错误'}`
-            )
-          } catch {
-            // ignore message error
-          }
-        })
-      }
     } else {
       // 拒绝：将反馈送回 A，重新进入方案循环
       await sessionManager.addMessage(
@@ -651,7 +1105,13 @@ router.post('/:id/approve', async (req: Request, res: Response) => {
 
       // 异步执行新一轮方案循环，失败时标记 failed
       orchestrator.startPlanLoop(taskId).catch(async err => {
-        console.error('[Tasks] Plan loop failed after rejection:', err)
+        logRuntimeError({
+          eventType: 'task.rejected_plan_loop_failed',
+          taskId,
+          phase: 'plan',
+          error: err,
+          attributes: { operation: 'rejected_plan_loop' }
+        })
         try {
           await sessionManager.addMessage(
             taskId,
@@ -661,7 +1121,13 @@ router.post('/:id/approve', async (req: Request, res: Response) => {
           )
           await sessionManager.transitionStatus(taskId, ['planning'], 'failed')
         } catch (e) {
-          console.error('[Tasks] Failed to update task status:', e)
+          logRuntimeWarning({
+            eventType: 'task.plan_failure_persistence_failed',
+            taskId,
+            phase: 'plan',
+            error: e,
+            attributes: { operation: 'persist_rejected_plan_failure' }
+          })
         }
       })
     }
@@ -683,6 +1149,7 @@ router.post('/:id/execute', async (req: Request, res: Response) => {
   let reservationHeld = false
   let reservedTaskId: string | undefined
   let pausedRunId: string | undefined
+  let admittedRunId: string | undefined
   let reviewDecisionMessage: string | undefined
   try {
     const taskId = req.params.id as string
@@ -699,13 +1166,13 @@ router.post('/:id/execute', async (req: Request, res: Response) => {
       return
     }
 
-    // 人工模式必须先批准方案；失败任务可按选择的模式重试。
-    if (!canStartExecutionFromStatus(task.status)) {
+    // 人工模式必须先批准方案；无人值守任务可从 plan_ready 暂停点恢复。
+    if (!canStartTaskExecution(task)) {
       res
         .status(400)
         .json(
           error(
-            `Task is in ${task.status} phase, expected approved, reviewing, awaiting_acceptance, or failed`
+            `Task is in ${task.status} phase, expected approved, reviewing, awaiting_acceptance, failed, or unattended plan_ready`
           )
         )
       return
@@ -716,6 +1183,20 @@ router.post('/:id/execute', async (req: Request, res: Response) => {
       return
     }
 
+    if (task.status === 'failed' && !(await sessionManager.hasExecutionContinuationBasis(taskId))) {
+      const restored = await sessionManager.transitionStatus(taskId, ['failed'], 'plan_ready')
+      if (restored) {
+        await sessionManager.addMessage(
+          taskId,
+          'system',
+          'action',
+          '检测到最终方案尚未取得当前执行授权，已恢复到方案待确认；请先人工批准。'
+        )
+      }
+      res.status(409).json(error('Current final plan requires human approval before execution'))
+      return
+    }
+
     if (!isExistingAllowedProjectPath(task.projectPath)) {
       res.status(400).json(error('Execution requires an existing allowed project path'))
       return
@@ -723,6 +1204,10 @@ router.post('/:id/execute', async (req: Request, res: Response) => {
 
     if (orchestrator.isTaskActive(taskId)) {
       res.status(409).json(error('Task already has an active run'))
+      return
+    }
+    if (!hasAgentInvocationCapacity('A')) {
+      res.status(429).json(error('Agent capacity is currently exhausted; retry later'))
       return
     }
 
@@ -856,27 +1341,51 @@ router.post('/:id/execute', async (req: Request, res: Response) => {
     }
 
     const previousStatus = task.status
-    const transitioned = await sessionManager.transitionStatus(
-      taskId,
-      [previousStatus],
-      'executing'
-    )
-    if (!transitioned) {
-      orchestrator.releaseRunReservation(taskId)
-      reservationHeld = false
-      res.status(409).json(error('Task status changed before execution could start'))
-      return
-    }
-
-    if (pausedRunId !== undefined) {
-      const resumed = await sessionManager.resumePausedTaskRun(pausedRunId)
-      if (!resumed) {
-        await sessionManager.transitionStatus(taskId, ['executing'], 'reviewing')
+    if (previousStatus === 'plan_ready') {
+      const planContent = task.finalPlan?.content
+      if (!planContent) {
         orchestrator.releaseRunReservation(taskId)
         reservationHeld = false
-        res.status(409).json(error('Review pause was already resumed or cancelled'))
+        res.status(409).json(error('Unattended task has no final plan to authorize'))
         return
       }
+      await sessionManager.recordDirectExecutionPlanGrant(
+        taskId,
+        planContent,
+        getRequestId(res),
+        'human'
+      )
+    } else if (previousStatus !== 'approved') {
+      await sessionManager.recordExecutionContinuationAuthorization(
+        taskId,
+        getRequestId(res),
+        previousStatus === 'failed' ? 'retry_execution' : 'continue_execution',
+        { previousStatus, retryMode: effectiveRetryMode || null }
+      )
+    }
+    try {
+      admittedRunId = await sessionManager.admitTaskRun(taskId, 'execute', 'A', {
+        transitionFrom: [previousStatus],
+        ...(pausedRunId ? { pausedRunId } : {}),
+        requestId: getRequestId(res)
+      })
+    } catch (admissionError) {
+      orchestrator.releaseRunReservation(taskId)
+      reservationHeld = false
+      res
+        .status(409)
+        .json(
+          error(
+            admissionError instanceof Error
+              ? admissionError.message
+              : 'Task status or durable lease changed before execution could start'
+          )
+        )
+      return
+    }
+    if (!admittedRunId) throw new Error('Atomic run admission returned no run id')
+
+    if (pausedRunId !== undefined) {
       if (reviewDecisionMessage) {
         await sessionManager.addMessage(taskId, 'system', 'action', reviewDecisionMessage)
       }
@@ -893,32 +1402,60 @@ router.post('/:id/execute', async (req: Request, res: Response) => {
     const retryMode = effectiveRetryMode
     let completion: Promise<void>
     try {
-      completion = orchestrator.runReservedDevelopmentLoop(taskId, retryMode || undefined)
+      completion = orchestrator.runReservedDevelopmentLoop(
+        taskId,
+        retryMode || undefined,
+        admittedRunId
+      )
       reservationHeld = false
     } catch (err) {
       orchestrator.releaseRunReservation(taskId)
       reservationHeld = false
-      await sessionManager.transitionStatus(taskId, ['executing'], previousStatus)
+      // Admission is already an atomic durable boundary (including review checkpoint closure).
+      // Do not reopen a completed pause as compensation; fail the current fenced run instead.
+      await sessionManager
+        .failExecutingTaskRun(
+          taskId,
+          admittedRunId,
+          err instanceof Error ? err.message : 'Task could not be started'
+        )
+        .catch(() => false)
       res.status(409).json(error(err instanceof Error ? err.message : 'Task could not be started'))
       return
     }
+    const admittedExecutionRunId = admittedRunId
     completion.catch(async err => {
-      console.error('[Tasks] Execution loop failed:', err)
+      logRuntimeError({
+        eventType: 'task.execution_loop_failed',
+        taskId,
+        runId: admittedExecutionRunId,
+        phase: 'execute',
+        error: err,
+        attributes: { operation: 'execution_loop' }
+      })
       try {
+        await sessionManager
+          .failExecutingTaskRun(
+            taskId,
+            admittedExecutionRunId,
+            err instanceof Error ? err.message : String(err)
+          )
+          .catch(() => false)
         await sessionManager.addMessage(
           taskId,
           'system',
           'action',
           `执行失败: ${err instanceof Error ? err.message : String(err)}`
         )
-        // 异常失败必须落到 failed，让任务可重试
-        await sessionManager.transitionStatus(
-          taskId,
-          ['approved', 'executing', 'reviewing', 'failed'],
-          'failed'
-        )
       } catch (e) {
-        console.error('[Tasks] Failed to update task status after execution error:', e)
+        logRuntimeWarning({
+          eventType: 'task.execution_failure_persistence_failed',
+          taskId,
+          runId: admittedExecutionRunId,
+          phase: 'execute',
+          error: e,
+          attributes: { operation: 'persist_execution_failure' }
+        })
       }
     })
 
@@ -971,11 +1508,12 @@ router.post('/:id/guidance', async (req: Request, res: Response) => {
 
     const message = await sessionManager.addMessage(taskId, 'human', 'action', guidance.trim(), {
       action: 'execution-guidance',
+      provenance: 'local-control'
     })
     res.json(
       success({
         message,
-        appliesAt: orchestrator.isTaskActive(taskId) ? 'next-agent-boundary' : 'next-execution',
+        appliesAt: orchestrator.isTaskActive(taskId) ? 'next-agent-boundary' : 'next-execution'
       })
     )
   } catch (err: unknown) {
@@ -1023,6 +1561,10 @@ router.post('/:id/chat', async (req: Request, res: Response) => {
       res.status(409).json(error('Chat is unavailable while the task has an active run'))
       return
     }
+    if (!hasAgentInvocationCapacity('A')) {
+      res.status(429).json(error('Agent capacity is currently exhausted; retry later'))
+      return
+    }
 
     // 获取 A Agent（使用任务级配置）
     const agentA = await orchestrator.getAgentForTask('A', taskId)
@@ -1051,8 +1593,8 @@ router.post('/:id/chat', async (req: Request, res: Response) => {
           invocation: {
             phase: 'task_chat',
             iteration: task.currentIteration,
-            sourceRoles: ['human'],
-          },
+            sourceRoles: ['human']
+          }
         })
         if (result.success && result.content) {
           await sessionManager.addMessage(taskId, 'A', 'action', result.content)
@@ -1065,7 +1607,13 @@ router.post('/:id/chat', async (req: Request, res: Response) => {
           )
         }
       } catch (err) {
-        console.error('[Tasks] Chat with A failed:', err)
+        logRuntimeError({
+          eventType: 'task.chat_agent_failed',
+          taskId,
+          phase: 'task_chat',
+          error: err,
+          attributes: { operation: 'task_chat' }
+        })
         try {
           await sessionManager.addMessage(
             taskId,
@@ -1074,7 +1622,13 @@ router.post('/:id/chat', async (req: Request, res: Response) => {
             `与 A 对话失败: ${err instanceof Error ? err.message : String(err)}`
           )
         } catch (messageError) {
-          console.error('[Tasks] Failed to persist chat error:', messageError)
+          logRuntimeWarning({
+            eventType: 'task.chat_failure_persistence_failed',
+            taskId,
+            phase: 'task_chat',
+            error: messageError,
+            attributes: { operation: 'persist_task_chat_failure' }
+          })
         }
       }
     })()
@@ -1110,13 +1664,14 @@ router.post('/:id/complete', async (req: Request, res: Response) => {
       return
     }
 
-    const completed = await sessionManager.completeTask(taskId)
+    const completed = await sessionManager.acceptTask(taskId, {
+      requestId: getRequestId(res),
+      actorLabel: 'local-user'
+    })
     if (!completed) {
       res.status(409).json(error('Task status changed before completion'))
       return
     }
-
-    await sessionManager.addMessage(taskId, 'system', 'action', '✅ 人工验收通过，任务完成。')
 
     res.json(success({ completed: true }))
   } catch (err: unknown) {
@@ -1258,7 +1813,7 @@ router.post('/:id/review-decision', async (req: Request, res: Response) => {
       `${decisionLabel} [${issue.severity}] ${issue.description}${normalizedComment ? `: ${normalizedComment}` : ''}`,
       {
         adopted: normalizedDecision === 'adopted' ? [issue.description] : undefined,
-        rejected: normalizedDecision === 'rejected' ? [issue.description] : undefined,
+        rejected: normalizedDecision === 'rejected' ? [issue.description] : undefined
       }
     )
 
@@ -1268,7 +1823,7 @@ router.post('/:id/review-decision', async (req: Request, res: Response) => {
         reviewId: review.id,
         issueId: issue.id,
         reviewIndex: resolvedReviewIndex,
-        issueIndex: resolvedIssueIndex,
+        issueIndex: resolvedIssueIndex
       })
     )
   } catch (err: unknown) {
@@ -1314,6 +1869,8 @@ router.put('/:id/agent-config', async (req: Request, res: Response) => {
       provider?: string
       cliPath?: string
       model?: string
+      reasoningEffort?: string
+      serviceTier?: string
       enabled?: boolean
       inheritGlobal?: boolean
     }>
@@ -1325,6 +1882,17 @@ router.put('/:id/agent-config', async (req: Request, res: Response) => {
 
     const validRoles = ['A', 'B', 'C']
     const validProviders = ['claude-code', 'codex', 'codewhale']
+    const validReasoningEfforts = [
+      'none',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+      'ultra'
+    ]
+    const validServiceTiers = ['default', 'priority', 'flex', 'fast']
     const seenRoles = new Set<string>()
     if (configs.length === 0) {
       res.status(400).json(error('At least one agent config is required'))
@@ -1356,11 +1924,19 @@ router.put('/:id/agent-config', async (req: Request, res: Response) => {
         res.status(400).json(error('enabled must be boolean'))
         return
       }
-      for (const key of ['name', 'cliPath', 'model'] as const) {
+      for (const key of ['name', 'cliPath', 'model', 'reasoningEffort', 'serviceTier'] as const) {
         if (c[key] !== undefined && typeof c[key] !== 'string') {
           res.status(400).json(error(`${key} must be a string`))
           return
         }
+      }
+      if (c.reasoningEffort !== undefined && !validReasoningEfforts.includes(c.reasoningEffort)) {
+        res.status(400).json(error('Invalid reasoningEffort'))
+        return
+      }
+      if (c.serviceTier !== undefined && !validServiceTiers.includes(c.serviceTier)) {
+        res.status(400).json(error('Invalid serviceTier'))
+        return
       }
     }
 
@@ -1378,17 +1954,26 @@ router.put('/:id/agent-config', async (req: Request, res: Response) => {
       return
     }
 
-    // 持久化到 tasks.agent_config JSON 列
-    await sessionManager.updateAgentConfig(taskId, configs)
+    const releaseConfigurationLease = orchestrator.tryAcquireTaskConfigurationUpdate(taskId)
+    if (!releaseConfigurationLease) {
+      res.status(409).json(error('Agent configuration cannot change during an active run'))
+      return
+    }
+    try {
+      // 持久化到 tasks.agent_config JSON 列；lease 阻止同一任务在 await 期间启动。
+      await sessionManager.updateAgentConfig(taskId, configs)
 
-    await sessionManager.addMessage(
-      taskId,
-      'system',
-      'action',
-      `Agent 配置已更新：${configs.map(c => `${c.role}=${c.provider || '默认'}`).join(', ')}`
-    )
+      await sessionManager.addMessage(
+        taskId,
+        'system',
+        'action',
+        `Agent 配置已更新：${configs.map(c => `${c.role}=${c.provider || '默认'}`).join(', ')}`
+      )
 
-    res.json(success(configs))
+      res.json(success(configs))
+    } finally {
+      releaseConfigurationLease()
+    }
   } catch (err: unknown) {
     res.status(500).json(error(getSafeErrorMessage(err, 'Failed to update agent config')))
   }
@@ -1425,15 +2010,6 @@ router.post('/:id/commit', async (req: Request, res: Response) => {
       return
     }
 
-    const { commitChanges, verifyTaskBranch } = await import('../services/git-service.js')
-
-    // 校验当前分支是任务分支
-    const branchCheck = verifyTaskBranch(task.projectPath, taskId, task.baseCommit)
-    if (!branchCheck.ok) {
-      res.status(400).json(error(branchCheck.error || 'Branch verification failed'))
-      return
-    }
-
     const requestedMessage = isRecord(req.body) ? req.body.message : undefined
     if (
       requestedMessage !== undefined &&
@@ -1459,20 +2035,41 @@ router.post('/:id/commit', async (req: Request, res: Response) => {
         ? requestedMessage.trim()
         : `AI task #${taskId}: ${task.name}`
 
-    const result = commitChanges(task.projectPath, message)
-    if (!result.success) {
-      res.status(400).json(error(result.error || 'Commit failed'))
+    const outcome = await sessionManager.withProjectOperationBoundary(taskId, {
+      operation: 'commit',
+      requestId: getRequestId(res),
+      actorLabel: 'local-user'
+    }, async lockedTask => {
+      const { commitChanges, verifyTaskBranch } = await import('../services/git-service.js')
+      if (!lockedTask.projectPath) return { status: 400, message: 'Task has no project path' }
+      const branchCheck = verifyTaskBranch(
+        lockedTask.projectPath,
+        taskId,
+        lockedTask.baseCommit
+      )
+      if (!branchCheck.ok) {
+        return { status: 400, message: branchCheck.error || 'Branch verification failed' }
+      }
+      const result = commitChanges(lockedTask.projectPath, message)
+      if (!result.success) return { status: 400, message: result.error || 'Commit failed' }
+      await sessionManager.addMessage(
+        taskId,
+        'system',
+        'action',
+        `📝 已提交任务分支 \`${result.currentBranch}\` 的变更（commit: \`${result.headCommit}\`）\n\n提交消息: ${message}`
+      )
+      return { status: 200, result }
+    })
+    if (!('result' in outcome)) {
+      res.status(outcome.status).json(error(outcome.message || 'Commit failed'))
       return
     }
-
-    await sessionManager.addMessage(
-      taskId,
-      'system',
-      'action',
-      `📝 已提交任务分支 \`${result.currentBranch}\` 的变更（commit: \`${result.headCommit}\`）\n\n提交消息: ${message}`
-    )
-    res.json(success(result))
+    res.json(success(outcome.result))
   } catch (err: unknown) {
+    if (err instanceof ProjectOperationConflictError) {
+      res.status(409).json(error(err.message))
+      return
+    }
     res.status(500).json(error(getSafeErrorMessage(err, 'Failed to commit')))
   }
 })
@@ -1518,30 +2115,56 @@ router.post('/:id/rollback', async (req: Request, res: Response) => {
       return
     }
 
-    const { rollbackToBase, verifyTaskBranch } = await import('../services/git-service.js')
-
-    // 校验当前分支是任务分支
-    const branchCheck = verifyTaskBranch(task.projectPath, taskId, task.baseCommit)
-    if (!branchCheck.ok) {
-      res.status(400).json(error(branchCheck.error || 'Branch verification failed'))
+    const outcome = await sessionManager.withProjectOperationBoundary(taskId, {
+      operation: 'rollback',
+      requestId: getRequestId(res),
+      actorLabel: 'local-user'
+    }, async lockedTask => {
+      const { rollbackToBase, verifyTaskBranch } = await import('../services/git-service.js')
+      if (!lockedTask.projectPath || !lockedTask.baseCommit) {
+        return { status: 400, message: 'Task has no project path or base commit' }
+      }
+      if (lockedTask.status === 'completed') {
+        return { status: 409, message: 'Completed tasks cannot be rolled back' }
+      }
+      const branchCheck = verifyTaskBranch(
+        lockedTask.projectPath,
+        taskId,
+        lockedTask.baseCommit
+      )
+      if (!branchCheck.ok) {
+        return { status: 400, message: branchCheck.error || 'Branch verification failed' }
+      }
+      const result = rollbackToBase(lockedTask.projectPath, lockedTask.baseCommit, true)
+      if (!result.success) return { status: 400, message: result.error || 'Rollback failed' }
+      await sessionManager.addMessage(
+        taskId,
+        'system',
+        'action',
+        `⏪ 已回滚到基准 commit \`${lockedTask.baseCommit}\`（当前 HEAD: \`${result.headCommit}\`）。所有任务变更已丢弃。`
+      )
+      if (lockedTask.status !== 'cancelled') {
+        const transitioned = await sessionManager.transitionStatus(
+          taskId,
+          [lockedTask.status],
+          'failed'
+        )
+        if (!transitioned) {
+          return { status: 409, message: 'Task status changed while rollback was recorded' }
+        }
+      }
+      return { status: 200, result }
+    })
+    if (!('result' in outcome)) {
+      res.status(outcome.status).json(error(outcome.message || 'Rollback failed'))
       return
     }
-
-    const result = rollbackToBase(task.projectPath, task.baseCommit, true)
-    if (!result.success) {
-      res.status(400).json(error(result.error || 'Rollback failed'))
-      return
-    }
-
-    await sessionManager.addMessage(
-      taskId,
-      'system',
-      'action',
-      `⏪ 已回滚到基准 commit \`${task.baseCommit}\`（当前 HEAD: \`${result.headCommit}\`）。所有任务变更已丢弃。`
-    )
-    await sessionManager.updateStatus(taskId, 'failed')
-    res.json(success(result))
+    res.json(success(outcome.result))
   } catch (err: unknown) {
+    if (err instanceof ProjectOperationConflictError) {
+      res.status(409).json(error(err.message))
+      return
+    }
     res.status(500).json(error(getSafeErrorMessage(err, 'Failed to rollback')))
   }
 })
@@ -1583,11 +2206,26 @@ router.get('/:id/monitoring', async (req: Request, res: Response) => {
       res.status(400).json(error('Invalid task ID format'))
       return
     }
-    if (!(await sessionManager.getTask(taskId))) {
+    const task = await sessionManager.getTask(taskId)
+    if (!task) {
       res.status(404).json(error('Task not found'))
       return
     }
-    res.json(success(await getTaskMonitoring(taskId)))
+    const [monitoring, resourceBudget] = await Promise.all([
+      getTaskMonitoring(taskId),
+      getTaskResourceBudgetSnapshot(taskId)
+    ])
+    res.json(
+      success({
+        ...monitoring,
+        resourceBudget,
+        reviewEfficiency: calculateReviewEfficiency(
+          monitoring.invocations,
+          task.executionVersions,
+          task.codeReviews
+        )
+      })
+    )
   } catch (err: unknown) {
     res.status(500).json(error(getSafeErrorMessage(err, 'Failed to get task monitoring data')))
   }
@@ -1609,16 +2247,76 @@ router.get('/:id/export', async (req: Request, res: Response) => {
       return
     }
 
-    const task = await sessionManager.getTask(taskId)
-    if (!task) {
+    const taskSnapshot = await sessionManager.getTaskHistoryExportSnapshot(taskId)
+    if (!taskSnapshot) {
       res.status(404).json(error('Task not found'))
       return
     }
+    const { task, historyLedger } = taskSnapshot
+    if (historyLedger.storageVersion !== TASK_HISTORY_STORAGE_VERSION) {
+      res.status(409).json(
+        error('Task history must be migrated before exporting a schema v3 evidence package')
+      )
+      return
+    }
 
-    const exportData = {
-      version: '1.0',
-      exportedAt: new Date().toISOString(),
+    const [
+      runs,
+      monitoring,
+      authorizations,
+      auditEvents,
+      resourceBudget,
+      budgetEvents,
+      queueEntries,
+      leases,
+      verificationBaselines,
+      workspaceArtifactLedger,
+      workspaceArtifacts,
+      importedEvidence,
+      policyDecisions,
+      worktreeLifecycle
+    ] = await Promise.all([
+      sessionManager.getTaskRuns(taskId),
+      getTaskMonitoring(taskId),
+      listTaskAuthorizations(taskId),
+      listTaskAuditEvents(taskId),
+      getTaskResourceBudgetSnapshot(taskId),
+      listTaskResourceBudgetEvents(taskId),
+      listTaskAgentQueueEntries(taskId),
+      listTaskLeaseEvidence(taskId),
+      listTaskVerificationBaselines(taskId),
+      listTaskWorkspaceArtifactLedger(taskId),
+      collectWorkspaceArtifacts(task.executionVersions),
+      listTaskImportedEvidence(taskId),
+      listTaskPolicyDecisions(taskId),
+      getTaskWorktree(taskId)
+    ])
+    const importedEvidenceArtifacts = await collectTaskImportedEvidenceArtifacts(importedEvidence)
+    const allWorkspaceArtifacts = { ...workspaceArtifacts }
+    for (const [hash, imported] of Object.entries(importedEvidenceArtifacts)) {
+      const existing = allWorkspaceArtifacts[hash]
+      allWorkspaceArtifacts[hash] = existing
+        ? {
+            ...existing,
+            mediaTypes: [...new Set([...existing.mediaTypes, ...imported.mediaTypes])].sort()
+          }
+        : imported
+    }
+    const exportedAt = new Date().toISOString()
+    const evidenceSections = {
+      exportMetadata: {
+        schemaVersion: '3.0',
+        exportedAt,
+        attestation: {
+          status: 'unsigned',
+          authenticity: 'not_authenticated',
+          integrityClaim: 'internal_self_consistency_only',
+          warning:
+            '哈希验证只能证明此包内部自洽；此包没有数字签名，不能认证来源或排除整体伪造。'
+        }
+      },
       task: {
+        id: task.id,
         name: task.name,
         description: task.description,
         requirement: task.requirement,
@@ -1629,6 +2327,19 @@ router.get('/:id/export', async (req: Request, res: Response) => {
         projectName: task.projectName,
         projectPath: task.projectPath,
         branch: task.branch,
+        baseCommit: task.baseCommit,
+        workspaceMode: task.workspaceMode,
+        sourceProjectPath: task.sourceProjectPath,
+        worktreePath: task.worktreePath,
+        pathPolicy: task.pathPolicy,
+        verificationWaiver: task.verificationWaiver,
+        agentConfig: task.agentConfig,
+        createdAt: task.createdAt,
+        updatedAt: task.updatedAt,
+        importedEvidence,
+        historyLedger,
+        policyDecisions,
+        worktreeLifecycle
       },
       messages: task.messages,
       planVersions: task.planVersions,
@@ -1637,6 +2348,30 @@ router.get('/:id/export', async (req: Request, res: Response) => {
       executionVersions: task.executionVersions,
       codeReviews: task.codeReviews,
       tokenUsage: task.tokenUsage,
+      runs,
+      monitoring: {
+        ...monitoring,
+        reviewEfficiency: calculateReviewEfficiency(
+          monitoring.invocations,
+          task.executionVersions,
+          task.codeReviews
+        )
+      },
+      authorizations,
+      auditEvents,
+      resourceBudget,
+      budgetEvents,
+      queueEntries,
+      leases,
+      verificationBaselines,
+      workspaceArtifactLedger,
+      workspaceArtifacts: allWorkspaceArtifacts
+    }
+    const exportData = {
+      version: '3.0',
+      exportedAt,
+      ...evidenceSections,
+      evidenceManifest: buildEvidenceManifest(evidenceSections)
     }
 
     res.setHeader('Content-Type', 'application/json')
@@ -1657,8 +2392,10 @@ router.post('/import', async (req: Request, res: Response) => {
       return
     }
     const payload = req.body
-    const taskData = payload.task as unknown as ImportedTaskData
-    const { messages, planVersions, executionVersions, codeReviews } = payload
+    // 导入文件是历史数据，不是当前用户对高风险无人值守执行的实时授权。
+    // 无论载荷如何声明，均剥离二次确认并降级为人工批准模式。
+    const taskData = normalizeImportedTaskData(payload.task as unknown as ImportedTaskData)
+    const { messages, planVersions } = payload
 
     const taskValidationError = validateCreateTaskBody(taskData)
     if (taskValidationError) {
@@ -1680,68 +2417,93 @@ router.post('/import', async (req: Request, res: Response) => {
       return
     }
 
+    if (messages !== undefined && !Array.isArray(messages)) {
+      res.status(400).json(error('messages must be an array'))
+      return
+    }
+    if (Array.isArray(messages)) {
+      const validRoles = new Set(['A', 'B', 'C', 'human', 'system'])
+      const validTypes = new Set(['thinking', 'plan', 'review', 'decision', 'action', 'system'])
+      const invalidMessage = messages.find(
+        msg =>
+          !isRecord(msg) ||
+          !validRoles.has(String(msg.role)) ||
+          !validTypes.has(String(msg.type)) ||
+          typeof msg.content !== 'string' ||
+          !msg.content.trim() ||
+          countCharacters(msg.content) > getContentLimits().taskFields.chatMessageChars
+      )
+      if (invalidMessage) {
+        res.status(400).json(error('messages contains an invalid historical message'))
+        return
+      }
+    }
+    if (planVersions !== undefined && !Array.isArray(planVersions)) {
+      res.status(400).json(error('planVersions must be an array'))
+      return
+    }
+    if (
+      Array.isArray(planVersions) &&
+      planVersions.some(
+        version =>
+          !isRecord(version) ||
+          typeof version.content !== 'string' ||
+          !version.content.trim() ||
+          countCharacters(version.content) > getContentLimits().agents.A.outputChars
+      )
+    ) {
+      res.status(400).json(error('planVersions contains an invalid historical plan'))
+      return
+    }
+
     // 验证导入的 projectPath 路径安全性
     if (taskData.projectPath && !isValidProjectPath(taskData.projectPath)) {
       res.status(400).json(error('Invalid project path. Path must be within allowed directories.'))
       return
     }
 
-    // 创建任务
-    const task = await sessionManager.createTask(
-      taskData.name,
-      taskData.requirement,
-      taskData.description,
-      taskData.autoExecute,
-      taskData.ultracode,
-      taskData.workflow,
-      taskData.projectName,
-      taskData.projectPath,
-      taskData.branch
-    )
-
-    const taskId = String(task.id)
-
-    // 导入消息
-    if (Array.isArray(messages)) {
-      for (const msg of messages) {
-        await sessionManager.addMessage(taskId, msg.role, msg.type, msg.content, msg.metadata)
-      }
-    }
-
-    // 导入方案版本
-    if (Array.isArray(planVersions)) {
-      for (const pv of planVersions) {
-        await sessionManager.addPlanVersion(taskId, pv.content)
-      }
-    }
-
-    // 导入最终方案
-    if (finalPlan) {
-      await sessionManager.saveFinalPlan(taskId, finalPlan)
-    }
-
-    // 导入执行版本
-    if (Array.isArray(executionVersions)) {
-      for (const ev of executionVersions) {
-        await sessionManager.addExecutionVersion(taskId, ev)
-      }
-    }
-
-    // 导入代码审查
-    if (Array.isArray(codeReviews)) {
-      for (const cr of codeReviews) {
-        await sessionManager.addCodeReview(taskId, cr)
-      }
-    }
-
-    // 导入人工确认
-    if (humanApproval) {
-      await sessionManager.saveHumanApproval(taskId, humanApproval)
-    }
+    const taskId = await importTaskAtomically({
+      task: {
+        name: taskData.name,
+        requirement: taskData.requirement,
+        ...(taskData.description !== undefined ? { description: taskData.description } : {}),
+        ultracode: taskData.ultracode,
+        workflow: taskData.workflow,
+        ...(taskData.projectName !== undefined ? { projectName: taskData.projectName } : {}),
+        ...(taskData.projectPath !== undefined ? { projectPath: taskData.projectPath } : {}),
+        ...(taskData.branch !== undefined ? { branch: taskData.branch } : {}),
+        pathPolicy: normalizeTaskPathPolicy(taskData.pathPolicy)
+      },
+      messages: Array.isArray(messages)
+        ? messages.map(message => ({
+            role: String(message.role),
+            type: String(message.type),
+            content: String(message.content),
+            ...(isRecord(message.metadata) ? { metadata: message.metadata } : {}),
+            ...(typeof message.timestamp === 'string' || message.timestamp instanceof Date
+              ? { timestamp: message.timestamp }
+              : {})
+          }))
+        : [],
+      planVersions: Array.isArray(planVersions)
+        ? planVersions.map(plan => ({
+            content: String(plan.content),
+            ...(typeof plan.timestamp === 'string' || plan.timestamp instanceof Date
+              ? { timestamp: plan.timestamp }
+              : {})
+          }))
+        : [],
+      ...(finalPlan ? { finalPlan } : {}),
+      rawPackage: payload,
+      requestId: getRequestId(res),
+      actorLabel: 'local-user'
+    })
 
     res.json(success({ id: taskId, name: taskData.name, imported: true }))
   } catch (err: unknown) {
-    res.status(500).json(error(getSafeErrorMessage(err, 'Failed to import task')))
+    res
+      .status(err instanceof ImportPackageIntegrityError ? 400 : 500)
+      .json(error(getSafeErrorMessage(err, 'Failed to import task')))
   }
 })
 
@@ -1774,7 +2536,7 @@ router.get('/:id/logs', async (req: Request, res: Response) => {
         timestamp: m.timestamp,
         role: m.role,
         type: m.type,
-        content: m.content,
+        content: m.content
       }))
 
     res.json(success(logs))
