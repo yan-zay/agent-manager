@@ -14,9 +14,9 @@ CREATE TABLE IF NOT EXISTS settings (
 INSERT IGNORE INTO settings (`key`, value) VALUES (
   'agent_config',
   JSON_ARRAY(
-    JSON_OBJECT('role', 'A', 'name', 'Claude Code', 'provider', 'claude-code', 'cliPath', 'claude', 'enabled', true),
-    JSON_OBJECT('role', 'B', 'name', 'Codex', 'provider', 'codex', 'cliPath', 'codex', 'enabled', true),
-    JSON_OBJECT('role', 'C', 'name', 'CodeWhale', 'provider', 'codewhale', 'cliPath', 'codewhale', 'enabled', true)
+    JSON_OBJECT('role', 'A', 'name', 'Codex', 'provider', 'codex', 'cliPath', 'codex', 'model', 'gpt-5.6-sol', 'reasoningEffort', 'xhigh', 'serviceTier', 'fast', 'enabled', true),
+    JSON_OBJECT('role', 'B', 'name', 'Codex', 'provider', 'codex', 'cliPath', 'codex', 'model', 'gpt-5.6-terra', 'reasoningEffort', 'xhigh', 'serviceTier', 'default', 'enabled', true),
+    JSON_OBJECT('role', 'C', 'name', 'Codex', 'provider', 'codex', 'cliPath', 'codex', 'model', 'gpt-5.6-terra', 'reasoningEffort', 'xhigh', 'serviceTier', 'default', 'enabled', true)
   )
 );
 
@@ -37,5 +37,14 @@ INSERT IGNORE INTO settings (`key`, value) VALUES (
       'B', JSON_OBJECT('inputChars', 2000000, 'outputChars', 1000000),
       'C', JSON_OBJECT('inputChars', 2000000, 'outputChars', 1000000)
     )
+  )
+);
+
+-- 方案/执行循环的全局基础最大轮数；Ultracode/Workflow 的额外轮数由编排器叠加。
+INSERT IGNORE INTO settings (`key`, value) VALUES (
+  'iteration_config',
+  JSON_OBJECT(
+    'maxPlanIterations', 5,
+    'maxExecutionIterations', 3
   )
 );

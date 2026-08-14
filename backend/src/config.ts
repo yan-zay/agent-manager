@@ -34,6 +34,9 @@ export interface AppConfig {
     database: string
     user: string
     password: string
+    connectionLimit: number
+    queueLimit: number
+    acquireTimeoutMs: number
   }
   projects: ProjectConfig[]
 }
@@ -73,7 +76,44 @@ function loadMysqlConfig() {
     throw new Error('Missing required MySQL environment variables. Check your env vars.')
   }
 
-  return { host, port: parsePort(port, 'AI_FACTORY_MYSQL_PORT'), database, user, password }
+  return {
+    host,
+    port: parsePort(port, 'AI_FACTORY_MYSQL_PORT'),
+    database,
+    user,
+    password,
+    connectionLimit: parseBoundedInteger(
+      process.env.AI_FACTORY_MYSQL_CONNECTION_LIMIT || '5',
+      'AI_FACTORY_MYSQL_CONNECTION_LIMIT',
+      1,
+      100
+    ),
+    queueLimit: parseBoundedInteger(
+      process.env.AI_FACTORY_MYSQL_QUEUE_LIMIT || '20',
+      'AI_FACTORY_MYSQL_QUEUE_LIMIT',
+      1,
+      10_000
+    ),
+    acquireTimeoutMs: parseBoundedInteger(
+      process.env.AI_FACTORY_MYSQL_ACQUIRE_TIMEOUT_MS || '5000',
+      'AI_FACTORY_MYSQL_ACQUIRE_TIMEOUT_MS',
+      100,
+      300_000
+    )
+  }
+}
+
+export function parseBoundedInteger(
+  value: string,
+  name: string,
+  minimum: number,
+  maximum: number
+): number {
+  const parsed = Number(value)
+  if (!Number.isInteger(parsed) || parsed < minimum || parsed > maximum) {
+    throw new Error(`${name} must be an integer between ${minimum} and ${maximum}`)
+  }
+  return parsed
 }
 
 export function parsePort(value: string, name: string): number {

@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS task_runs (
 
   -- Agent 信息
   agent_role ENUM('A', 'B', 'C') NOT NULL DEFAULT 'A',
+  authorization_id BIGINT NULL COMMENT 'authorization evidence used for a write run',
+  config_snapshot JSON NULL COMMENT 'immutable task/provider/policy snapshot at run admission',
 
   -- 执行结果
   result JSON,
