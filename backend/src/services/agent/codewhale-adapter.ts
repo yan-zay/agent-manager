@@ -6,11 +6,16 @@
  */
 
 import { randomUUID } from 'crypto'
-import { existsSync, mkdirSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, rmdirSync, statSync, unlinkSync } from 'fs'
 import { dirname, join, resolve } from 'path'
 import type { AgentExecuteOptions, AgentResult } from '../../types/agent.js'
 import type { AgentRole } from '../../types/session.js'
 import { BaseAgentAdapter } from './base-adapter.js'
+import {
+  cleanupStaleWorkspacePromptDirectory,
+  writePrivateTextFile,
+} from '../temp-prompt-files.js'
+import { getRuntimeResourceLimits } from '../resource-governor.js'
 
 const MAX_INLINE_PROMPT_CHARS = 12_000
 
@@ -127,9 +132,13 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
         }
       }
       const promptDirectory = join(gitDirectory, 'ai-factory-prompts')
-      mkdirSync(promptDirectory, { recursive: true })
+      mkdirSync(promptDirectory, { recursive: true, mode: 0o700 })
+      cleanupStaleWorkspacePromptDirectory(
+        promptDirectory,
+        getRuntimeResourceLimits().promptFileMaxAgeMs
+      )
       const workspacePromptFile = join(promptDirectory, `codewhale-${randomUUID()}.md`)
-      writeFileSync(workspacePromptFile, prompt, { encoding: 'utf-8', mode: 0o600 })
+      writePrivateTextFile(workspacePromptFile, prompt)
       return {
         workspacePromptFile,
         argument: [

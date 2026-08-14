@@ -20,10 +20,10 @@ class TestClaudeCodeAdapter extends ClaudeCodeAdapter {
         input_tokens: 10,
         cache_creation_input_tokens: 3,
         cache_read_input_tokens: 7,
-        output_tokens: 4,
-      },
+        output_tokens: 4
+      }
     }),
-    duration: 1,
+    duration: 1
   }
 
   protected override async executePowerShell(
@@ -48,14 +48,14 @@ class TestCodexAdapter extends CodexAdapter {
       JSON.stringify({ type: 'turn.started' }),
       JSON.stringify({
         type: 'item.completed',
-        item: { type: 'agent_message', text: 'review complete' },
+        item: { type: 'agent_message', text: 'review complete' }
       }),
       JSON.stringify({
         type: 'turn.completed',
-        usage: { input_tokens: 80, cached_input_tokens: 20, output_tokens: 20 },
-      }),
+        usage: { input_tokens: 80, cached_input_tokens: 20, output_tokens: 20 }
+      })
     ].join('\n'),
-    duration: 1,
+    duration: 1
   }
 
   protected override async executePowerShell(
@@ -86,12 +86,12 @@ class TestCodeWhaleAdapter extends CodeWhaleAdapter {
           input_tokens: 120,
           output_tokens: 30,
           session_id: 'whale-session-1',
-          status: 'completed',
-        },
+          status: 'completed'
+        }
       }),
-      JSON.stringify({ type: 'done' }),
+      JSON.stringify({ type: 'done' })
     ].join('\n'),
-    duration: 1,
+    duration: 1
   }
 
   protected override writeTempFile(prefix: string, content: string): string {
@@ -142,7 +142,7 @@ describe('ClaudeCodeAdapter session safety', () => {
 
   it('counts Claude cache tokens in input usage', async () => {
     const result = await new TestClaudeCodeAdapter('A', 'claude').run('usage', {
-      readOnly: true,
+      readOnly: true
     })
     assert.deepEqual(result.usage, { inputTokens: 20, outputTokens: 4 })
   })
@@ -169,10 +169,10 @@ describe('ClaudeCodeAdapter session safety', () => {
         subtype: 'error_max_turns',
         is_error: true,
         result: 'Reached the configured turn limit',
-        terminal_reason: 'max_turns',
+        terminal_reason: 'max_turns'
       }),
       error: 'Command exited with code 1',
-      duration: 1,
+      duration: 1
     }
 
     const result = await adapter.run('plan', { readOnly: true })
@@ -184,7 +184,7 @@ describe('ClaudeCodeAdapter session safety', () => {
       subtype: 'error_max_turns',
       is_error: true,
       result: 'Reached the configured turn limit',
-      terminal_reason: 'max_turns',
+      terminal_reason: 'max_turns'
     })
   })
 
@@ -194,7 +194,7 @@ describe('ClaudeCodeAdapter session safety', () => {
       success: false,
       content: 'partial unstructured output',
       error: 'Command exited with code 1',
-      duration: 1,
+      duration: 1
     }
 
     const readOnly = await adapter.run('plan', { readOnly: true })
@@ -214,10 +214,10 @@ describe('ClaudeCodeAdapter session safety', () => {
           type: 'result',
           subtype: 'error_max_turns',
           is_error: true,
-          result: 'Reached the turn limit',
+          result: 'Reached the turn limit'
         }),
       error: 'Command exited with code 1',
-      duration: 1,
+      duration: 1
     }
 
     const result = await adapter.run('plan', { readOnly: true })
@@ -229,12 +229,17 @@ describe('ClaudeCodeAdapter session safety', () => {
 
 describe('CodexAdapter production command and output', () => {
   it('places model and read-only flags before the stdin marker', async () => {
-    const adapter = new TestCodexAdapter('B', 'codex', 'gpt-test')
+    const adapter = new TestCodexAdapter('B', 'codex', 'gpt-5.6-sol', {
+      reasoningEffort: 'medium',
+      serviceTier: 'default'
+    })
     const result = await adapter.run('review', { readOnly: true })
 
     assert.match(adapter.lastScript, /exec/)
     assert.match(adapter.lastScript, /--model/)
-    assert.match(adapter.lastScript, /gpt-test/)
+    assert.match(adapter.lastScript, /gpt-5\.6-sol/)
+    assert.match(adapter.lastScript, /model_reasoning_effort="medium"/)
+    assert.match(adapter.lastScript, /service_tier="default"/)
     assert.match(adapter.lastScript, /--sandbox/)
     assert.match(adapter.lastScript, /read-only/)
     assert.match(adapter.lastScript, /--ephemeral/)
@@ -245,9 +250,21 @@ describe('CodexAdapter production command and output', () => {
     )
     assert.ok(stdinMarker > 0)
     assert.ok(adapter.lastScript.indexOf('--model') < stdinMarker)
+    assert.ok(adapter.lastScript.indexOf('model_reasoning_effort') < stdinMarker)
+    assert.ok(adapter.lastScript.indexOf('service_tier') < stdinMarker)
     assert.equal(result.content, 'review complete')
     assert.deepEqual(result.usage, { inputTokens: 80, outputTokens: 20 })
     assert.deepEqual(result.data, { threadId: 'thread-1' })
+  })
+
+  it('maps the legacy fast alias to the current priority service tier', async () => {
+    const adapter = new TestCodexAdapter('B', 'codex', undefined, {
+      serviceTier: 'fast'
+    })
+    await adapter.run('review', { readOnly: true })
+
+    assert.match(adapter.lastScript, /service_tier="priority"/)
+    assert.doesNotMatch(adapter.lastScript, /service_tier="fast"/)
   })
 
   it('uses an explicit writable sandbox without persisting sessions for development', async () => {
@@ -265,11 +282,17 @@ describe('CodexAdapter production command and output', () => {
       success: false,
       content: [
         JSON.stringify({ type: 'thread.started', thread_id: 'thread-failed' }),
-        JSON.stringify({ type: 'error', message: 'model requires a newer CLI' }),
-        JSON.stringify({ type: 'turn.failed', error: { message: 'request rejected' } }),
+        JSON.stringify({
+          type: 'error',
+          message: 'model requires a newer CLI'
+        }),
+        JSON.stringify({
+          type: 'turn.failed',
+          error: { message: 'request rejected' }
+        })
       ].join('\n'),
       error: 'codex exited with code 1',
-      duration: 1,
+      duration: 1
     }
 
     const result = await adapter.run('review', { readOnly: true })
@@ -285,14 +308,20 @@ describe('CodexAdapter production command and output', () => {
     adapter.result = {
       success: true,
       content: [
-        JSON.stringify({ type: 'error', error: { message: 'model is unavailable' } }),
-        JSON.stringify({ type: 'error', error: { message: 'model is unavailable' } }),
+        JSON.stringify({
+          type: 'error',
+          error: { message: 'model is unavailable' }
+        }),
+        JSON.stringify({
+          type: 'error',
+          error: { message: 'model is unavailable' }
+        }),
         JSON.stringify({
           type: 'item.completed',
-          item: { type: 'agent_message', text: 'stale response' },
-        }),
+          item: { type: 'agent_message', text: 'stale response' }
+        })
       ].join('\n'),
-      duration: 1,
+      duration: 1
     }
 
     const result = await adapter.run('review', { readOnly: true })
@@ -322,7 +351,7 @@ describe('CodeWhaleAdapter production command', () => {
     assert.deepEqual(result.data, {
       model: 'deepseek-v4-pro',
       sessionId: 'whale-session-1',
-      status: 'completed',
+      status: 'completed'
     })
   })
 
@@ -340,7 +369,7 @@ describe('CodeWhaleAdapter production command', () => {
       const adapter = new TestCodeWhaleAdapter('C', 'codewhale')
       const result = await adapter.run('x'.repeat(12_001), {
         readOnly: true,
-        workingDirectory: directory,
+        workingDirectory: directory
       })
 
       assert.equal(result.success, true)
@@ -357,10 +386,13 @@ describe('CodeWhaleAdapter production command', () => {
     adapter.result = {
       success: true,
       content: [
-        JSON.stringify({ type: 'error', error: { message: 'provider rejected request' } }),
-        JSON.stringify({ type: 'metadata', meta: { status: 'failed' } }),
+        JSON.stringify({
+          type: 'error',
+          error: { message: 'provider rejected request' }
+        }),
+        JSON.stringify({ type: 'metadata', meta: { status: 'failed' } })
       ].join('\n'),
-      duration: 1,
+      duration: 1
     }
     const failed = await adapter.run('review', { readOnly: true })
     assert.equal(failed.success, false)
@@ -368,8 +400,11 @@ describe('CodeWhaleAdapter production command', () => {
 
     adapter.result = {
       success: true,
-      content: JSON.stringify({ type: 'metadata', meta: { status: 'completed' } }),
-      duration: 1,
+      content: JSON.stringify({
+        type: 'metadata',
+        meta: { status: 'completed' }
+      }),
+      duration: 1
     }
     const empty = await adapter.run('review', { readOnly: true })
     assert.equal(empty.success, false)
@@ -379,7 +414,7 @@ describe('CodeWhaleAdapter production command', () => {
   it('marks stream transport failures retryable only for read-only calls', async () => {
     const failure = JSON.stringify({
       type: 'error',
-      error: 'Provider stream connection dropped: error decoding response body',
+      error: 'Provider stream connection dropped: error decoding response body'
     })
     const readOnly = new TestCodeWhaleAdapter('C', 'codewhale')
     readOnly.result = { success: true, content: failure, duration: 1 }
@@ -388,7 +423,9 @@ describe('CodeWhaleAdapter production command', () => {
 
     const writable = new TestCodeWhaleAdapter('C', 'codewhale')
     writable.result = { success: true, content: failure, duration: 1 }
-    const developmentResult = await writable.run('develop', { readOnly: false })
+    const developmentResult = await writable.run('develop', {
+      readOnly: false
+    })
     assert.doesNotMatch(developmentResult.error || '', /^ECONNRESET:/)
   })
 })

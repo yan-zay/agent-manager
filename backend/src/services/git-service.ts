@@ -57,7 +57,7 @@ function git(projectPath: string, args: string[], timeout: number = 10000): stri
 export interface GitStatus {
   /** 当前分支名 */
   branch: string
-  /** 当前 HEAD commit SHA（短格式 7 位） */
+  /** 当前 HEAD commit SHA（完整格式） */
   headCommit: string
   /** 工作区是否有未提交的变更 */
   isDirty: boolean
@@ -93,7 +93,7 @@ export function getGitStatus(projectPath: string): GitStatus {
   }
 
   const branch = safeGit(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  const headCommit = safeGit(projectPath, ['rev-parse', '--short', 'HEAD'])
+  const headCommit = safeGit(projectPath, ['rev-parse', 'HEAD'])
   const dirtyFiles = safeGit(projectPath, ['status', '--porcelain'])
 
   if (branch === null || headCommit === null) {
@@ -174,6 +174,24 @@ export function checkoutTaskBranch(
     }
   }
 
+  if (!isValidBranchName(branchName)) {
+    return {
+      success: false,
+      currentBranch: status.branch,
+      headCommit: status.headCommit,
+      error: `无效的任务分支名: ${branchName}`
+    }
+  }
+
+  if (status.isDirty && status.branch !== branchName) {
+    return {
+      success: false,
+      currentBranch: status.branch,
+      headCommit: status.headCommit,
+      error: '工作区存在未提交变更，拒绝在切换任务分支前修改当前 Git 状态'
+    }
+  }
+
   // 检查分支是否已存在
   let branchExists = false
   const verifyResult = safeGit(projectPath, ['rev-parse', '--verify', branchName])
@@ -182,8 +200,8 @@ export function checkoutTaskBranch(
   }
 
   if (branchExists) {
-    // 验证分支的 commit 是否匹配 baseCommit
-    const branchHead = safeGit(projectPath, ['rev-parse', '--short', branchName])
+    // 任务分支允许已有任务提交，但必须包含记录的 baseCommit。
+    const branchHead = safeGit(projectPath, ['rev-parse', branchName])
     if (branchHead === null) {
       return {
         success: false,
@@ -192,25 +210,31 @@ export function checkoutTaskBranch(
         error: `无法验证任务分支 ${branchName} 的状态`,
       }
     }
-    if (branchHead !== baseCommit.substring(0, Math.min(7, baseCommit.length))) {
+    const containsBase = safeGit(projectPath, [
+      'merge-base',
+      '--is-ancestor',
+      baseCommit,
+      branchName
+    ])
+    if (containsBase === null) {
       return {
         success: false,
         currentBranch: branchName,
         headCommit: branchHead,
-        error: `任务分支 ${branchName} 已存在且 HEAD (${branchHead}) 与基准 commit (${baseCommit}) 不一致，请手动处理`,
+        error: `任务分支 ${branchName} 已存在但不包含基准 commit (${baseCommit})，请手动处理`
       }
     }
   }
 
   // 创建或切换到任务分支
   try {
-    if (branchExists) {
+    if (branchExists && status.branch !== branchName) {
       git(projectPath, ['checkout', branchName])
     } else {
       git(projectPath, ['checkout', '-b', branchName, baseCommit])
     }
 
-    const newHead = safeGit(projectPath, ['rev-parse', '--short', 'HEAD'])
+    const newHead = safeGit(projectPath, ['rev-parse', 'HEAD'])
     return {
       success: true,
       currentBranch: branchName,
@@ -266,7 +290,7 @@ export function rollbackToBase(
     git(projectPath, ['reset', '--hard', baseCommit])
     if (cleanUntracked) git(projectPath, ['clean', '-fd'])
 
-    const newHead = safeGit(projectPath, ['rev-parse', '--short', 'HEAD'])
+    const newHead = safeGit(projectPath, ['rev-parse', 'HEAD'])
     return {
       success: true,
       currentBranch: status.branch,
@@ -311,7 +335,7 @@ export function commitChanges(projectPath: string, message: string): BranchResul
     git(projectPath, ['add', '-A'])
     git(projectPath, ['commit', '-m', message])
 
-    const newHead = safeGit(projectPath, ['rev-parse', '--short', 'HEAD'])
+    const newHead = safeGit(projectPath, ['rev-parse', 'HEAD'])
     return {
       success: true,
       currentBranch: status.branch,
@@ -337,9 +361,28 @@ export function checkoutBranch(projectPath: string, branchName: string): BranchR
     return { success: false, currentBranch: '', headCommit: '', error: '目标项目不是 Git 仓库' }
   }
 
+  if (!isValidBranchName(branchName)) {
+    return {
+      success: false,
+      currentBranch: status.branch,
+      headCommit: status.headCommit,
+      error: `无效的 Git 分支名: ${branchName}`
+    }
+  }
+
+  // A failed preflight must not have the side effect of moving the user's checkout.
+  if (status.isDirty && status.branch !== branchName) {
+    return {
+      success: false,
+      currentBranch: status.branch,
+      headCommit: status.headCommit,
+      error: '工作区存在未提交变更，拒绝切换分支'
+    }
+  }
+
   try {
-    git(projectPath, ['checkout', branchName])
-    const newHead = safeGit(projectPath, ['rev-parse', '--short', 'HEAD'])
+    if (status.branch !== branchName) git(projectPath, ['checkout', branchName])
+    const newHead = safeGit(projectPath, ['rev-parse', 'HEAD'])
     return { success: true, currentBranch: branchName, headCommit: newHead || '' }
   } catch (error: unknown) {
     const errMsg = error instanceof Error ? error.message : String(error)
@@ -356,7 +399,13 @@ export function checkoutBranch(projectPath: string, branchName: string): BranchR
  * 记录当前 HEAD commit（用作 baseCommit）。
  */
 export function getCurrentCommit(projectPath: string): string | null {
-  return safeGit(projectPath, ['rev-parse', '--short', 'HEAD'])
+  return safeGit(projectPath, ['rev-parse', 'HEAD'])
+}
+
+/** Validate user-provided branch names without interpreting them as git options. */
+export function isValidBranchName(branchName: string): boolean {
+  if (!branchName || branchName.startsWith('-')) return false
+  return safeGit(process.cwd(), ['check-ref-format', '--branch', branchName]) !== null
 }
 
 /**
