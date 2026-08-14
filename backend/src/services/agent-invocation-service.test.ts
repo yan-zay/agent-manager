@@ -45,7 +45,7 @@ function invocation(
 
 describe('Agent invocation monitoring aggregation', () => {
   it('stores only allowlisted error codes and a diagnostic hash', () => {
-    const raw = 'SECRET raw provider diagnostic with provider-token-not-for-storage'
+    const raw = 'SECRET raw provider diagnostic with token=not-for-storage'
     const reference = invocationMonitoringInternals.safeErrorReference(raw)
     assert.match(reference ?? '', /^UNCLASSIFIED_ERROR sha256:[a-f0-9]{64}$/)
     assert.equal(reference?.includes(raw), false)
