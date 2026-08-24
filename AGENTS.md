@@ -1,14 +1,16 @@
 # AGENTS.md
 
-本文件为在本仓库中工作的 AI Agent 提供约束。完整设计见 [CLAUDE.md](CLAUDE.md)，产品目标、优先级、阶段门禁和 no-go 见 [产品与工程路线图](docs/PRODUCT-ROADMAP.md)；P0/P1 的工程证据与仍待外部实证项分别见 [P0 验收报告](docs/P0-ACCEPTANCE-REPORT.md) 和 [P1 验收报告](docs/P1-ACCEPTANCE-REPORT.md)。
+本文件为在本仓库中工作的 AI Agent 提供约束。完整设计见 [CLAUDE.md](CLAUDE.md)，产品目标、优先级、阶段门禁和 no-go 见 [产品与工程路线图](docs/PRODUCT-ROADMAP.md)；工程证据与仍待外部实证项见 [P0 验收报告](docs/P0-ACCEPTANCE-REPORT.md)、[P1 验收报告](docs/P1-ACCEPTANCE-REPORT.md)和[长期目标工程底座验收报告](docs/LONG-TERM-ACCEPTANCE-REPORT.md)。整体方向见[当前项目总结](docs/CURRENT-PROJECT-SUMMARY.md)，DeepSeek Harness 的边界见[专项调研](docs/DEEPSEEK-HARNESS-RESEARCH.md)。
 
 ## 项目定位
 
-AI-Factory Manager 是本地优先、证据驱动、策略控制的 AI 开发控制面，不重复实现 Agent Harness。它编排 A/B/C 三个独立角色，负责方案循环、执行授权、证据、验证、审查、人工决策、严格分支、失败恢复和审计记录。
+AI-Factory Manager 是本地优先、跨 Harness、证据驱动、策略控制的 AI 代码变更保证与草稿交付控制面，不重复实现 Agent Harness。它编排 A/B/C 三个默认策略角色，负责方案循环、执行授权、证据、验证、审查、人工决策、严格分支、失败恢复和审计记录。
 
 - A 默认使用 Codex + `gpt-5.6-sol`、`xhigh` 推理强度和 `fast`（快速）服务等级，是主力方案/执行者。
 - B/C 默认均使用 Codex + `gpt-5.6-terra`、`xhigh` 推理强度和 `default`（标准）服务等级，是相互独立的只读 reviewer。
 - Claude Code 和 CodeWhale 保留为显式可选 Provider，不是新安装默认值。A/B/C 仍可在全局设置或任务级配置中显式切换 Provider、模型和运行参数。
+- DeepSeek Harness 仅是 `contract-incomplete-preview` 候选，`registered=false`、`selectable=false`；不得为它创建可执行 factory、在 A/B/C 选择器中启用或触发自动安装。
+- 长期工程底座不等于长期产品总验收完成：持久任务级 scheduler、外部 SCM publish、团队和多实例部署仍未开放。
 
 ## 常用命令
 
@@ -87,6 +89,8 @@ executing -> failed / cancelled
 - `autoExecute=true` 当前表示任务级无人值守模式；不得由全局默认、导入或模板隐式开启，也不得在活跃 run 中切换。每个写 run 必须引用与当前方案和策略兼容的持久授权。
 - 真实推理探测只能由用户显式触发，不能在普通健康检查中产生模型费用。
 - 代码审查 JSON 的字符串值不得包含未转义的 ASCII 双引号；需要引用文本时使用中文引号或正确转义，输出前按 `JSON.parse` 语义自检。
+- Provider 必须通过版本化 capability manifest 和角色契约；注册只允许编译进进程的 adapter，候选评估记录不得成为可执行注册或改变既有 A/B/C 配置。
+- Agent/Verification 子进程使用显式最小环境，不得默认继承整个 `process.env` 或把数据库、控制令牌、其他 Provider 密钥传给子进程。
 
 ## 证据与验证
 
@@ -100,6 +104,8 @@ executing -> failed / cancelled
 - reviewer prompt 必须把控制面独立验证摘要放在执行报告之前，并明确其证据优先级。
 - 至少启用一个 reviewer，且所有启用 reviewer 都必须成功并无阻断问题，才允许审查收敛；禁用、跳过或失败不能被当成成功。
 - 代码审查必须输出通过字段校验的结构化 JSON；禁止关键词猜测，格式无效按 reviewer 失败处理并阻止收敛。
+- 任务依赖只在上游真实 `completed` 时满足，并在写 run admission 中同事务重验；readiness 不等于持久调度，不得隐式自动启动任务。
+- 可复用上游证据只接受声明依赖中的本机已验收任务，作用域固定为 `context_only`；不得继承执行授权、Verification waiver、reviewer 结论或人工验收。
 
 ## 数据与实时更新
 
@@ -109,17 +115,20 @@ executing -> failed / cancelled
 - artifact GC 默认使用可恢复 trash，永久清理要求离线显式确认；恢复必须写入全新数据库和 artifact 目录，禁止覆盖已有目标。
 - 普通消息使用 `task:message-added` 增量推送，不要在每条消息后再广播完整任务快照。
 - 服务启动迁移失败必须退出；遗留 running run 必须恢复为 cancelled，并保留恢复消息。
+- Governance pack 导入一律标记 `imported_untrusted` 且只作为候选；激活必须绑定 manifest/impact hash，策略放宽需二次确认，不能携带授权、waiver 或 secret。
+- Draft delivery 当前只允许本地 preview、prepared request 和短期授权；`publish=false`，禁止把本地记录描述为已 push/已创建 PR/MR，也禁止实现自动 merge。
+- 部署能力当前只支持 `local_single_instance`；team 与 multi-instance 必须继续 fail-closed，直至 RBAC、secret manager、分布式 writer fencing 和网络分区混沌门禁完成。
 
 ## 当前质量基线
 
-- 后端：400 tests passed
-- 前端：83 tests passed
+- 后端：512 tests passed
+- 前端：125 tests passed
 - 隔离浏览器 E2E：9 tests passed
-- 可信内核：125/125；策略覆盖 lines 95.82%、branches 93.23%、functions 96.94%
-- 真实 MySQL + Git + 假 Codex/P1 数据/worktree 集成：17 tests passed
-- N-2：schema 13、14 均成功升级到 20
-- 任务摘要 benchmark：10,000 messages + 100 MiB artifact，50 samples，p95 5.6594ms（本机合成负载）
-- 隔离恢复演练：RPO 0.0000639h、RTO 0.02573min（本机小型夹具，不代表月度生产结果）
+- 可信内核：140/140；策略覆盖 lines 96.30%、branches 93.42%、functions 97.22%
+- 真实 MySQL + Git + 假 Codex/P1 数据/worktree 集成：26 tests passed；完整门禁连续两轮 52/52
+- N-2：fresh、schema 13、14、20 均成功升级到 24，并覆盖中断 DDL 重放
+- 任务摘要 benchmark：10,000 messages + 100 MiB artifact，50 samples，p95 20.0517ms（本机合成负载）
+- 隔离恢复演练：RPO 0.000269h、RTO 0.0698min（本机小型夹具，不代表月度生产结果）
 - Windows 原生 containment 混沌：100/100 passed，p95 72.97ms、p99 79.51ms
 - 后端与前端 production build：通过
 

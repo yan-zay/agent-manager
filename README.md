@@ -10,9 +10,11 @@ agent，而不是重新实现 Agent Harness；每次变更都经过方案、执�
 - 默认严格分支模式，执行任务必须绑定已有 Git 仓库；可在创建任务时显式选择受生命周期和磁盘预算约束的托管 worktree。
 - “无需人工批准直接执行方案”是显式高风险开关，默认关闭；后端在创建、写入 admission 和 A 实际写入取证后按版本化风险策略评估，高风险在 reviewer 前原子关闭无人值守并回到人工批准，同时将有效授权绑定最终方案哈希。即使方案到达轮次上限仍未收敛，该模式也会使用最新候选方案继续，因此只应在授权测试仓库使用；最终完成仍必须人工验收。
 - P1 已提供正规化 artifact、Verification 基线差分、最小 scope/expiry waiver、脱敏可观测性与 SLO、事务化导入、备份恢复、风险策略、任务模板和可选 worktree。
-- 详细路线图见 [产品与工程路线图](docs/PRODUCT-ROADMAP.md)；P0/P1 的工程证据和外部验收边界分别见 [P0 验收报告](docs/P0-ACCEPTANCE-REPORT.md) 与 [P1 验收报告](docs/P1-ACCEPTANCE-REPORT.md)。
+- 长期阶段首批工程底座已提供 Provider Contract、治理/验证包、任务依赖 DAG、context-only 证据引用、draft delivery 准备、历史只读建议和部署能力声明。它不包含持久任务 scheduler、真实 SCM publish 或团队/多实例运行。
+- DeepSeek Harness 当前只作为固定版本研究候选展示，`registered=false`、`selectable=false`，不会进入 A/B/C 可选列表或自动安装。
+- 详细路线图见 [产品与工程路线图](docs/PRODUCT-ROADMAP.md)；工程证据和外部验收边界见 [P0 验收报告](docs/P0-ACCEPTANCE-REPORT.md)、[P1 验收报告](docs/P1-ACCEPTANCE-REPORT.md)与[长期目标工程底座验收报告](docs/LONG-TERM-ACCEPTANCE-REPORT.md)。整体判断见[当前项目总结](docs/CURRENT-PROJECT-SUMMARY.md)，DeepSeek Harness 的固定版本调研见[专项报告](docs/DEEPSEEK-HARNESS-RESEARCH.md)。
 
-P1-01 至 P1-07 的工程实现和本地可重复门禁已通过，但产品总验收仍在进行中。≥98% 成功率、人工决策/模型调用/模板耗时降幅、95% 故障根因覆盖和月度生产 RPO/RTO 都需要真实任务或持续运维样本，当前没有把本机测试写成这些指标已经达成。
+P0、P1 和七项长期底座的本地工程实现不等于产品总验收完成。≥98% 成功率、人工决策/模型调用/模板耗时降幅、95% 故障根因覆盖、连续跨平台 CI、真 Agent 任务和月度生产 RPO/RTO 都需要真实任务或持续运维样本，当前没有把本机测试写成这些指标已经达成。
 
 ## 本地启动
 
@@ -77,6 +79,9 @@ npm run test:windows-chaos
 - 托管 worktree 只清理记录且重新验证过的精确目录；活跃 run 禁止清理，脏现场要求再次确认。
 - 数据恢复只写入全新数据库和 artifact 目录；永久 artifact 清理要求离线显式确认。
 - Windows 使用 suspended start + 原生 Job Object 和当前 SID 私有 ACL；`taskkill /T /F` 只在可信 runner 无法优雅停止时升级使用。本地令牌和私有 ACL仍不隔离同一 OS 用户 SID 下的恶意进程。
+- 任务依赖满足不会自动启动任务；当前没有持久任务级 scheduler。
+- 可复用证据只补充上下文，不能继承执行授权、Verification waiver、reviewer 结论或人工验收。
+- 草稿交付只在本机准备并记录授权；真实 GitHub/GitLab publish 保持关闭，团队和多实例部署保持 blocked。
 
 ## 常用命令
 

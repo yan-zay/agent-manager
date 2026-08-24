@@ -1,14 +1,14 @@
 # CLAUDE.md
 
-本文件为在本仓库中工作的 Agent 提供详细设计指导。产品目标、优先级、阶段门禁和 no-go 以 [产品与工程路线图](docs/PRODUCT-ROADMAP.md) 为准；P0/P1 的工程证据与尚待外部实证项分别见 [P0 验收报告](docs/P0-ACCEPTANCE-REPORT.md) 和 [P1 验收报告](docs/P1-ACCEPTANCE-REPORT.md)。
+本文件为在本仓库中工作的 Agent 提供详细设计指导。产品目标、优先级、阶段门禁和 no-go 以 [产品与工程路线图](docs/PRODUCT-ROADMAP.md) 为准；工程证据与尚待外部实证项见 [P0 验收报告](docs/P0-ACCEPTANCE-REPORT.md)、[P1 验收报告](docs/P1-ACCEPTANCE-REPORT.md)和[长期目标工程底座验收报告](docs/LONG-TERM-ACCEPTANCE-REPORT.md)。整体方向见[当前项目总结](docs/CURRENT-PROJECT-SUMMARY.md)，DeepSeek Harness 接入边界见[专项调研](docs/DEEPSEEK-HARNESS-RESEARCH.md)。
 
 ## 项目简介
 
-AI-Factory Manager — 本地优先、证据驱动、策略控制的 **AI 开发控制面**。系统通过 A/B/C 三个独立 Agent 角色完成从需求分析到可审计代码变更包的全流程；新安装目标默认均使用 Codex，其他 Provider 作为显式覆盖。
+AI-Factory Manager — 本地优先、跨 Harness、证据驱动、策略控制的 **AI 代码变更保证与草稿交付控制面**。系统通过 A/B/C 三个独立 Agent 角色完成从需求分析到可审计代码变更包的全流程；新安装目标默认均使用 Codex，其他 Provider 作为显式覆盖。
 
-**核心理念**：参考 Codex 客户端的工作方式，让多个 AI Agent 像聊天群一样交流，用户可以实时看到他们的思考过程和交互。
+**核心理念**：复用现有 coding-agent Harness 的执行能力，让多个独立角色的方案、执行结果、审查和控制面证据可见，同时不把 Agent 自报当成放行依据。
 
-**项目定位**：AI Development Control Plane — 核心不是替代 Codex、Claude Code 或 CodeWhale 等 Agent Harness，而是把执行授权、计划、审查、执行、证据、人工决策和失败恢复统一管起来。
+**项目定位**：本地优先、跨 Harness 的 AI Change Assurance Gateway — 核心不是替代 Codex、Claude Code、CodeWhale 或未来 DeepSeek Harness 等执行器，而是把执行授权、计划、审查、独立取证、人工决策、失败恢复和 draft-only 交付统一管起来。A/B/C 是默认策略角色，不是产品身份。
 
 ### 当前项目阶段：内测
 
@@ -16,6 +16,7 @@ AI-Factory Manager — 本地优先、证据驱动、策略控制的 **AI 开发
 - 为了简化调用链、修正数据模型或提高闭环可靠性，可以直接重构或重写任何模块，不要求保留不合理的旧实现。
 - 重构仍必须保留可验证的迁移、测试和回滚边界，不得用静默数据丢失换取兼容。
 - Agent 角色间传递默认采用无损契约：不做字段级静默截断；只执行目标角色可动态配置的总输入/总输出硬上限，超过时明确失败并记录监控证据。
+- P0/P1 和七项长期工程底座的本地实现不等于产品总验收完成；持久 scheduler、外部 SCM publish、团队/多实例和 DeepSeek Harness Provider 均不得提前宣称可用。
 
 ## 业务流程
 
@@ -117,7 +118,7 @@ A → 输出最终方案（显示在聊天界面）
 ```bash
 npm install
 npm run dev          # tsx watch — 热重载开发服务器，端口 :3001
-npm test             # node:test + tsx，后端单元测试（当前 400 个用例）
+npm test             # node:test + tsx，后端单元测试（当前 512 个用例）
 npm run test:trusted-kernel # 策略覆盖、数据库故障注入和 OS 边界门禁
 npm run test:integration    # 真实隔离 MySQL + 临时 Git + 假 Codex/P1 数据与 worktree
 npm run test:n-minus-two    # schema 13/14 到当前 schema 的升级门禁
@@ -155,8 +156,12 @@ backend/                    Express + TypeScript (CommonJS, ES2022)
       tasks.ts              任务 CRUD + 操作 API（plan/approve/execute/complete/stop/chat/review-decision/commit/rollback/agent-config/runs/export/import）
       workspace.ts          工作区扫描 + Git 分支 + 验证 + Verification Profile API
       settings.ts           系统设置 + Agent 配置 + 动态内容限制 + 健康检查 + 统计 API
-      governance.ts         版本化风险策略、预评估、任务模板和创建效率指标
+      governance.ts         版本化风险策略、预评估、任务模板、治理/验证包和创建效率指标
       observability.ts      指标、导出、持久告警和 SLO 配置
+      delivery.ts           draft-only preview、prepared request 与短期显式授权
+      evidence-references.ts context-only 上游证据引用
+      recommendations.ts    本机历史证据只读建议
+      system.ts             本地/团队/多实例部署能力权威声明
     services/
       session/
         session-manager.ts      会话、授权、状态、run 与旧数据安全降级
@@ -176,13 +181,21 @@ backend/                    Express + TypeScript (CommonJS, ES2022)
       risk-policy-service.ts   版本化风险决策、模板、admission 与实际写后重评估
       review-efficiency-service.ts reviewer/验证/人工决策效率指标
       task-worktree-service.ts 托管 worktree 生命周期、恢复、预算和精确清理
+      task-dependency-service.ts 持久任务 DAG、环检测、readiness 与 admission gate
+      task-evidence-reference-service.ts 已验收依赖的 context-only 证据绑定
+      governance-pack-service.ts 风险/Verification pack 校验、impact 与显式激活
+      delivery-service.ts    draft-only 本地准备、证据绑定和授权
+      historical-recommendation-service.ts 同仓库终态样本的只读建议
+      deployment-capability-service.ts fail-closed 部署能力声明
+      child-environment-policy.ts Provider/Verification 子进程最小环境策略
       observability/           脱敏结构化事件、指标、SLO 和告警
       agent/
         base-adapter.ts         Agent 适配器基类（异步 CLI、跨平台、重试、任务级进程树跟踪）
         claude-code-adapter.ts  Claude Code CLI 适配器
         codex-adapter.ts        Codex CLI 适配器
         codewhale-adapter.ts    CodeWhale CLI/HTTP 适配器
-        provider-registry.ts    Provider 注册表（解耦角色→Provider→Adapter 映射）
+        provider-contract.ts    Agent Harness capability manifest 与角色契约
+        provider-registry.ts    编译 Provider 注册表与不可执行候选评估目录
       agent-invocation-service.ts Agent 调用 span 持久化与 task/run/iteration/role 聚合
       content-limit-service.ts 动态任务字段与 A/B/C 输入输出字符上限
       git-service.ts        严格分支模式 Git 操作（execFileSync 防注入、checkout/commit/rollback/verify）
@@ -206,6 +219,10 @@ backend/                    Express + TypeScript (CommonJS, ES2022)
       18-observability-slo.sql 结构化事件、持久告警和 invocation request ID
       19-risk-policy-templates.sql 风险策略版本、决策、模板与创建指标
       20-task-worktrees.sql  可选托管 worktree 生命周期
+      21-task-dependencies.sql 持久任务依赖 DAG
+      22-governance-packs.sql 治理/验证包与显式 activation
+      23-delivery-requests.sql draft delivery request 与独立授权
+      24-task-evidence-references.sql context-only 证据引用
 
 frontend/                   Vue 3 + Vite + Element Plus
   src/
@@ -226,9 +243,16 @@ frontend/                   Vue 3 + Vite + Element Plus
       PlanDiff.vue          方案版本对比
       TokenCostTrend.vue    Token 消耗趋势
       AgentConfigPanel.vue  任务级 Agent 配置面板（provider/model/cliPath/enabled）
+      HarnessCatalogPanel.vue Provider manifest 与不可执行候选目录
       RunDetailDialog.vue   运行与调用监控（轮次、角色字符/Token、调用 span）
       ExecutionProcessPanel.vue  证据、verification 与 reviewer 效率指标
       GovernancePolicyPanel.vue 风险策略、保护路径、模板和样本量提示
+      GovernancePackCatalogPanel.vue 治理/验证包 preview、impact 与激活
+      TaskDependencyPanel.vue 任务依赖状态与跨项目 readiness
+      EvidenceReferencePanel.vue 已验收依赖的 context-only 证据引用
+      DraftDeliveryPanel.vue draft delivery 本地准备与授权状态
+      TaskRecommendationPanel.vue 历史证据只读建议
+      DeploymentCapabilityPanel.vue 本地/团队/多实例能力声明
     composables/
       useTaskApi.ts         任务 API（含运行记录、调用监控、审查决策和 Git 操作）
       useTaskWebSocket.ts   任务 WebSocket（增量推送 + 自动重连）
@@ -245,11 +269,11 @@ frontend/                   Vue 3 + Vite + Element Plus
 ## 数据库
 
 下列 SQL 片段用于说明核心字段，不是完整现行 DDL；权威定义是 `backend/schema/`
-01—20 与 `backend/src/migrate.ts` 的 introspection 兼容步骤。P1 新建任务以
+01—24、`backend/src/schema-version.ts` 与 `backend/src/migrate.ts` 的 introspection 兼容步骤。P1 新建任务以
 `history_storage_version=1` 使用正规化历史，tasks 上的旧 JSON 列只承担兼容/迁移边界，
 不得继续把它们描述为唯一权威存储。
 
-P1 主要表组：
+P1 与长期工程底座主要表组：
 
 - `content_artifacts`、`task_history_records`、`task_imported_evidence`、
   `task_history_migration_backups`、`data_lifecycle_operations`；
@@ -257,7 +281,11 @@ P1 主要表组：
 - `observability_events`、`observability_alerts`；
 - `risk_policy_versions`、`task_policy_decisions`、`task_templates`、
   `task_creation_metrics`；
-- `task_worktrees`。
+- `task_worktrees`；
+- `task_dependencies`、`task_dependency_graph_mutex`；
+- `governance_packs`、`governance_pack_activations`；
+- `delivery_requests`、`delivery_authorizations`；
+- `task_evidence_references`。
 
 ### tasks 表
 ```sql
@@ -692,6 +720,18 @@ codewhale --model deepseek-v4-flash --sandbox-mode read-only exec --auto --outpu
 
 以上勾选仅表示工程实现和本地门禁通过。≥98% 成功率、人工决策/模型调用/模板耗时降幅、95% 故障根因覆盖和月度生产等价 RPO/RTO 仍需真实样本，P1 产品总验收保持 `in_progress`；详见 [P1 验收报告](docs/P1-ACCEPTANCE-REPORT.md)。
 
+### 长期工程底座（2026-08-24）
+
+- [x] Provider Contract v1：版本化 capability manifest、编译注册表、角色契约、manifest/runtime 配置 hash；DeepSeek Harness 仅为 `registered=false`、`selectable=false` 候选
+- [x] Governance pack：精确 schema/hash、builtin/imported-untrusted 分级、impact preview、显式激活和风险放宽二次确认；不继承授权、waiver 或 secret
+- [x] 任务依赖 DAG：持久依赖、原子环检测、completed gate、执行 admission 重验与跨项目 readiness；依赖就绪不自动派发
+- [x] 可复用证据引用：只引用本机已验收 completed 依赖，完整绑定 snapshot/artifact/audit/hash；固定 `context_only`、`unsigned_internal`
+- [x] Draft delivery 底座：本地 preview、prepared request、短期授权和证据漂移重验；`publish=false`，无真实外部 adapter
+- [x] 历史证据建议：同仓库合格终态样本的只读 advisory；不自动应用，不授予 direct execution
+- [x] 部署能力声明：`local_single_instance` supported；team/multi-instance blocked
+
+以上勾选只表示七项长期工程底座通过本地门禁。持久任务级 scheduler、真实 GitHub/GitLab publish、外部签名、团队/多实例和候选 Harness conformance 仍未完成，长期产品总目标保持 `in_progress`；详见[长期目标工程底座验收报告](docs/LONG-TERM-ACCEPTANCE-REPORT.md)。
+
 ### P1 - 闭环质量
 - [x] 采纳项可追踪验证：issue fingerprint 关联后续执行版本、验证与 reviewer 复核证据
 - [ ] Run Detail 增强：按 run/iteration 查看 diff、未跟踪文件和结构化验证输出
@@ -708,11 +748,16 @@ codewhale --model deepseek-v4-flash --sandbox-mode read-only exec --auto --outpu
 ### P2 - 操作效率
 - [ ] 失败、等待人工决策和待验收的桌面通知
 - [x] 任务模板与风险策略（按仓库、路径、变更规模、验证覆盖和预算配置；高风险强制人工）
-- [ ] 多项目队列和长期成功率/耗时/Token 趋势（分任务/模型/Provider/阶段的查询与 SLO 已实现，长期样本未形成）
+- [ ] 持久多项目任务 scheduler 和长期成功率/耗时/Token 趋势（依赖 DAG/readiness 与分任务/模型/Provider/阶段查询已实现；自动派发、重启恢复和长期样本未形成）
 - [x] 可选 worktree 模式，仅用于同项目并行、高风险自动任务和现场保留，默认仍为严格分支
+- [ ] verify-only 入口：接收任意 Agent/IDE/人工已有变更并输出统一可信 evidence bundle
 
 ### P3 - 扩展性
 - [x] task/project 数据库持久 lease、heartbeat、expiry takeover 与 BIGINT fencing（当前仍按本地单实例产品边界交付）
+- [x] Provider Contract v1、治理/验证包、context-only 证据引用和 draft-only 本地交付底座
+- [ ] Provider Contract v2 与通用 conformance runner；DeepSeek Harness 先做固定版本只读实验
+- [ ] 签名 evidence bundle、key rotation 与独立离线验证 CLI
+- [ ] GitHub/GitLab 最小权限 draft adapter、secret broker、crash-safe outbox 与幂等恢复
 - [ ] 多实例产品化所需 RBAC、secret 管理和持续 split-brain 混沌
 - [ ] 国际化支持（确有多语言用户后再引入）
 
@@ -720,7 +765,7 @@ codewhale --model deepseek-v4-flash --sandbox-mode read-only exec --auto --outpu
 
 ### 后端测试
 - 测试框架：node:test + tsx
-- 测试数量：400 个
+- 测试数量：512 个
 - 覆盖模块：
   - Agent 生命周期：重试、任务级停止、完整子进程树终止
   - Orchestrator：收敛、人工暂停、项目租约、证据与安全命令执行
@@ -731,7 +776,7 @@ codewhale --model deepseek-v4-flash --sandbox-mode read-only exec --auto --outpu
 
 ### 前端测试
 - 单元测试框架：Vitest + happy-dom
-- 测试数量：83 个
+- 测试数量：125 个
 - 覆盖模块：
   - format.ts（时间、数字格式化）：9 个
   - status.ts（状态标签、类型，含 awaiting_acceptance/approved/failed）：8 个
@@ -749,11 +794,11 @@ codewhale --model deepseek-v4-flash --sandbox-mode read-only exec --auto --outpu
 
 ### P1 数据与集成门禁
 
-- 真实 MySQL + 临时 Git + 假 Codex 集成：17/17 passed
-- 可信内核：125/125 passed；policy coverage lines 95.82%、branches 93.23%、functions 96.94%
-- N-2：schema 13、14 均成功升级到 20
-- 任务摘要 benchmark：10,000 条消息 + 100 MiB artifact，50 samples，p95 5.6594 ms
-- 本机隔离恢复夹具：RPO 0.0000639 h、RTO 0.02573 min；不得表述为月度生产恢复结果
+- 真实 MySQL + 临时 Git + 假 Codex 集成：26/26 passed；完整门禁连续两轮 52/52
+- 可信内核：140/140 passed；policy coverage lines 96.30%、branches 93.42%、functions 97.22%
+- N-2：fresh、schema 13、14、20 → 24 passed，并覆盖中断 DDL 重放
+- 任务摘要 benchmark：10,000 条消息 + 100 MiB artifact，50 samples，p95 20.0517 ms
+- 本机隔离恢复夹具：RPO 0.000269 h、RTO 0.0698 min；不得表述为月度生产恢复结果
 
 ### Smoke 测试
 - 文件：根目录 Playwright 配置
@@ -809,16 +854,16 @@ codewhale --model deepseek-v4-flash --sandbox-mode read-only exec --auto --outpu
 
 | 指标 | 值 |
 |------|----|
-| 后端测试 | 400 passed |
-| 前端测试 | 83 passed |
+| 后端测试 | 512 passed |
+| 前端测试 | 125 passed |
 | 后端 build | ✅ 通过 |
 | 前端 build | ✅ 通过 |
 | E2E (isolated) | 9/9 passed |
-| Trusted-kernel | 125/125；policy coverage lines 95.82% / branches 93.23% / functions 96.94% |
-| MySQL + Git + fake Codex/P1 integration | 17/17 passed |
-| N-2 migration | schema 13、14 → 20 passed |
-| Task summary benchmark | 10,000 messages + 100 MiB artifact；50 samples；p95 5.6594 ms（本机合成负载） |
-| Isolated restore drill | RPO 0.0000639 h / RTO 0.02573 min（本机小型夹具） |
+| Trusted-kernel | 140/140；policy coverage lines 96.30% / branches 93.42% / functions 97.22% |
+| MySQL + Git + fake Codex/P1 integration | 26/26 passed；连续两轮 52/52 |
+| N-2 migration | fresh、schema 13、14、20 → 24 passed；中断 DDL 可重放 |
+| Task summary benchmark | 10,000 messages + 100 MiB artifact；50 samples；p95 20.0517 ms（本机合成负载） |
+| Isolated restore drill | RPO 0.000269 h / RTO 0.0698 min（本机小型夹具） |
 | Windows containment chaos | 100/100 passed；p95 72.97ms / p99 79.51ms |
 | 任务状态数 | 9（planning → plan_ready → approved → executing → reviewing → awaiting_acceptance → completed / failed / cancelled） |
 | 数据库表 | 27 个业务/证据/运维表，另有 `schema_migrations` ledger |
