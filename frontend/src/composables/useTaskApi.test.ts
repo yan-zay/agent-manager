@@ -87,6 +87,64 @@ describe('useTaskApi', () => {
     })
   })
 
+  describe('task dependencies', () => {
+    it('loads and atomically replaces BIGINT string dependency IDs', async () => {
+      const taskId = '9223372036854775807'
+      const dependencyTaskIds = ['9223372036854775806', '9007199254740993']
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                taskId,
+                ready: false,
+                dependencyCount: 2,
+                completedCount: 0,
+                blockedReason: 'dependency_not_completed',
+                dependencies: [],
+                blockedBy: []
+              }
+            })
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                taskId,
+                ready: true,
+                dependencyCount: 0,
+                completedCount: 0,
+                blockedReason: null,
+                dependencies: [],
+                blockedBy: []
+              }
+            })
+        })
+
+      const { getTaskDependencies, updateTaskDependencies } = useTaskApi()
+      await getTaskDependencies(taskId)
+      expect(mockFetch).toHaveBeenNthCalledWith(
+        1,
+        `/api/v1/tasks/${taskId}/dependencies`,
+        expect.any(Object)
+      )
+
+      await updateTaskDependencies(taskId, dependencyTaskIds)
+      expect(mockFetch).toHaveBeenNthCalledWith(
+        2,
+        `/api/v1/tasks/${taskId}/dependencies`,
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({ dependencyTaskIds })
+        })
+      )
+    })
+  })
+
   describe('error handling', () => {
     it('throws ApiError on HTTP error', async () => {
       mockFetch.mockResolvedValueOnce({

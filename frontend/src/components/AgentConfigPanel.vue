@@ -11,6 +11,7 @@
           size="small"
           type="primary"
           :loading="saving"
+          :disabled="hasProviderContractError"
           @click="saveConfig"
         >
           保存配置
@@ -19,7 +20,19 @@
     </div>
 
     <div v-show="expanded" class="config-items">
-      <div v-for="(cfg, idx) in localConfig" :key="cfg.role" class="config-item">
+      <el-alert
+        v-if="providerCatalogError"
+        type="error"
+        :closable="false"
+        show-icon
+        title="Provider 契约目录不可用"
+        :description="`${providerCatalogError}；已保留现有配置，本次不能切换或保存 Provider。`"
+      />
+      <div
+        v-for="cfg in localConfig"
+        :key="cfg.role"
+        class="config-item"
+      >
         <div class="config-item-header">
           <span class="agent-badge" :class="`agent-${cfg.role}`">
             {{ cfg.role }}
@@ -50,13 +63,21 @@
             <label>Provider</label>
             <el-select
               v-model="cfg.provider"
-              :disabled="cfg.inheritGlobal"
+              :disabled="cfg.inheritGlobal || !providerInventory"
               size="small"
               style="width: 100%"
+              @change="handleProviderChange(cfg)"
             >
-              <el-option label="Claude Code" value="claude-code" />
-              <el-option label="Codex" value="codex" />
-              <el-option label="CodeWhale" value="codewhale" />
+              <el-option
+                v-for="option in providerOptions(cfg)"
+                :key="option.providerId"
+                :label="option.label"
+                :value="option.providerId"
+                :disabled="option.disabled"
+                :class="{
+                  'provider-option-unavailable': option.configuredUnavailable
+                }"
+              />
             </el-select>
           </div>
           <div class="config-field">
@@ -72,16 +93,27 @@
             <label>模型</label>
             <el-input
               v-model="cfg.model"
-              :disabled="cfg.inheritGlobal"
+              :disabled="
+                cfg.inheritGlobal || !supportsConfiguration(cfg, 'model')
+              "
               size="small"
               placeholder="模型名称（可选）"
             />
           </div>
-          <div v-if="cfg.provider === 'codex'" class="config-field">
+          <div
+            v-if="
+              supportsConfiguration(cfg, 'reasoningEffort') ||
+              cfg.reasoningEffort !== undefined
+            "
+            class="config-field"
+          >
             <label>推理强度</label>
             <el-select
               v-model="cfg.reasoningEffort"
-              :disabled="cfg.inheritGlobal"
+              :disabled="
+                cfg.inheritGlobal ||
+                !supportsConfiguration(cfg, 'reasoningEffort')
+              "
               size="small"
               placeholder="选择推理强度"
               style="width: 100%"
@@ -94,11 +126,19 @@
               <el-option label="Ultra（ultra）" value="ultra" />
             </el-select>
           </div>
-          <div v-if="cfg.provider === 'codex'" class="config-field">
+          <div
+            v-if="
+              supportsConfiguration(cfg, 'serviceTier') ||
+              cfg.serviceTier !== undefined
+            "
+            class="config-field"
+          >
             <label>速度</label>
             <el-select
               v-model="cfg.serviceTier"
-              :disabled="cfg.inheritGlobal"
+              :disabled="
+                cfg.inheritGlobal || !supportsConfiguration(cfg, 'serviceTier')
+              "
               size="small"
               placeholder="选择服务等级"
               style="width: 100%"
@@ -110,6 +150,15 @@
             </el-select>
           </div>
         </div>
+        <el-alert
+          v-if="providerIssue(cfg)"
+          class="provider-contract-error"
+          type="error"
+          :closable="false"
+          show-icon
+          title="已配置 Provider 当前不可用"
+          :description="providerIssue(cfg) || undefined"
+        />
       </div>
     </div>
 
@@ -125,9 +174,20 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useTaskApi } from '../composables/useTaskApi.js'
+import { useApi } from '../composables/useApi.js'
+import type {
+  HarnessRole,
+  ProviderInventory,
+  ProviderSelectOption
+} from '../types/provider.js'
+import {
+  findProviderManifest,
+  getConfiguredProviderIssue,
+  getProviderSelectOptions
+} from '../types/provider.js'
 
 interface AgentConfigEntry {
   role: string
@@ -147,12 +207,15 @@ const props = defineProps<{
 }>()
 
 const { updateTaskAgentConfig } = useTaskApi()
+const api = useApi()
 const saving = ref(false)
 const saved = ref(false)
 const expanded = ref(false)
+const providerInventory = ref<ProviderInventory | null>(null)
+const providerCatalogError = ref<string | null>(null)
 
 function normalizeConfig(configs: AgentConfigEntry[]): AgentConfigEntry[] {
-  return configs.map(config => ({
+  return configs.map((config) => ({
     ...config,
     inheritGlobal: config.inheritGlobal !== false
   }))
@@ -177,10 +240,75 @@ const localConfig = reactive<AgentConfigEntry[]>(
   normalizeConfig(JSON.parse(JSON.stringify(props.agentConfig)))
 )
 
+const hasProviderContractError = computed(
+  () =>
+    !providerInventory.value ||
+    localConfig.some((config) => providerIssue(config) !== null)
+)
+
+function asHarnessRole(role: string): HarnessRole {
+  return role as HarnessRole
+}
+
+function providerOptions(config: AgentConfigEntry): ProviderSelectOption[] {
+  return getProviderSelectOptions(
+    providerInventory.value,
+    asHarnessRole(config.role),
+    config.provider
+  )
+}
+
+function providerIssue(config: AgentConfigEntry): string | null {
+  return getConfiguredProviderIssue(
+    providerInventory.value,
+    asHarnessRole(config.role),
+    config.provider
+  )
+}
+
+function supportsConfiguration(
+  config: AgentConfigEntry,
+  capability: 'model' | 'reasoningEffort' | 'serviceTier'
+): boolean {
+  return (
+    findProviderManifest(providerInventory.value, config.provider)?.capabilities
+      .configuration[capability] === true
+  )
+}
+
+function handleProviderChange(config: AgentConfigEntry): void {
+  const manifest = findProviderManifest(
+    providerInventory.value,
+    config.provider
+  )
+  if (!manifest) return
+  config.cliPath = manifest.defaultExecutable
+  if (!manifest.capabilities.configuration.model) delete config.model
+  if (!manifest.capabilities.configuration.reasoningEffort)
+    delete config.reasoningEffort
+  if (!manifest.capabilities.configuration.serviceTier)
+    delete config.serviceTier
+}
+
+async function loadProviderInventory(): Promise<void> {
+  providerCatalogError.value = null
+  try {
+    const response = await api.getProviderCapabilities()
+    if (!response.success || !response.data) {
+      providerCatalogError.value = response.error || 'Provider 契约目录加载失败'
+      return
+    }
+    providerInventory.value = response.data
+  } catch (error) {
+    providerCatalogError.value =
+      error instanceof Error ? error.message : String(error)
+  }
+}
+
 // 当外部 agentConfig 变化时同步
 watch(
   () => props.agentConfig,
-  newVal => {
+  (newVal) => {
     localConfig.splice(
       0,
       localConfig.length,
@@ -192,10 +320,14 @@ watch(
 )
 
 async function saveConfig() {
+  if (hasProviderContractError.value) {
+    ElMessage.error('Provider 契约目录未就绪或配置不满足角色契约，不能保存')
+    return
+  }
   saving.value = true
   saved.value = false
   try {
-    const configs = localConfig.map(config => {
+    const configs = localConfig.map((config) => {
       const payload = { ...config }
       if (payload.inheritGlobal === true) clearAgentOverrides(payload)
       return payload
@@ -209,6 +341,8 @@ async function saveConfig() {
     saving.value = false
   }
 }
+
+onMounted(loadProviderInventory)
 </script>
 
 <style scoped>
@@ -300,5 +434,13 @@ async function saveConfig() {
 
 .config-saved-hint {
   padding: 0 12px 12px;
+}
+
+.provider-contract-error {
+  margin-top: 10px;
+}
+
+:deep(.provider-option-unavailable) {
+  color: var(--el-color-danger) !important;
 }
 </style>

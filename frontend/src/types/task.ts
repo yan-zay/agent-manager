@@ -17,6 +17,37 @@ export type TaskStatus =
   | 'failed'
   | 'cancelled'
 
+/** 复合任务的上游依赖摘要。任务 ID 始终保留为 BIGINT 字符串。 */
+export interface TaskDependencyReference {
+  taskId: string
+  name: string
+  status: TaskStatus
+  projectName?: string
+  projectPath?: string
+  createdAt: string | Date
+  updatedAt: string | Date
+}
+
+/** 控制面计算的依赖准入状态；只有 completed 上游才计为满足。 */
+export interface TaskDependencyState {
+  taskId: string
+  ready: boolean
+  dependencyCount: number
+  completedCount: number
+  blockedReason: 'dependency_not_completed' | null
+  dependencies: TaskDependencyReference[]
+  blockedBy: TaskDependencyReference[]
+}
+
+/** 新建任务依赖选择器使用的轻量候选项。 */
+export interface TaskDependencyCandidate {
+  id: string
+  name: string
+  status: TaskStatus
+  projectName?: string
+  projectPath?: string
+}
+
 /** 消息类型 */
 export type MessageType = 'thinking' | 'plan' | 'review' | 'decision' | 'action' | 'system'
 
@@ -387,7 +418,8 @@ export interface TaskMonitoring {
 export interface AgentConfig {
   role: AgentRole
   name: string
-  provider: 'claude-code' | 'codex' | 'codewhale'
+  /** Provider id from the control plane's compiled Agent Harness registry. */
+  provider: string
   /** 默认继承全局 Settings */
   inheritGlobal?: boolean
   /** CLI 路径（覆盖全局配置） */
@@ -451,6 +483,19 @@ export interface TaskSession {
   humanApproval: HumanApproval | null
   executionVersions: ExecutionVersion[]
   codeReviews: CodeReview[]
+  /** 详情接口提供的权威复合任务依赖投影。 */
+  dependencyState?: TaskDependencyState
+  /** 分页摘要只提供计数，不替代详情依赖投影。 */
+  _summary?: {
+    messageCount: number
+    planCount: number
+    reviewCount: number
+    hasFinalPlan: boolean
+    dependencyCount: number
+    blockedDependencyCount: number
+    dependencyReady: boolean
+    dependencyBlockedReason: 'dependency_not_completed' | null
+  }
 }
 
 /** 创建任务请求 */
@@ -477,6 +522,8 @@ export interface CreateTaskRequest {
   }
   templateId?: string
   formStartedAt?: string
+  /** 与任务创建及无人值守授权在同一事务落库；不得使用 number 传 BIGINT。 */
+  dependencyTaskIds?: string[]
 }
 
 export interface TaskTemplateRecord {
@@ -500,4 +547,17 @@ export interface RiskPolicyDecision {
   requestedDirectExecution: boolean
   directExecutionAllowed: boolean
   reasons: string[]
+}
+
+/** 风险预览请求。服务端会补充当前 Verification Profile、策略和硬预算后重新计算。 */
+export interface RiskAssessmentRequest {
+  projectPath: string
+  pathPolicy: TaskPathPolicy
+  riskContext: {
+    expectedPaths: string[]
+    expectedChangedFiles: number
+    expectedChangedBytes: number
+  }
+  hasVerificationWaiver: boolean
+  requestedDirectExecution: boolean
 }

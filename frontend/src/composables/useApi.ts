@@ -6,6 +6,15 @@
 
 import { ref, computed } from 'vue'
 import { controlFetch } from '../services/control-session.js'
+import type { DeploymentCapabilityReport } from '../types/deployment.js'
+import type { ProviderInventory } from '../types/provider.js'
+import type {
+  GovernancePackActivationRequest,
+  GovernancePackExport,
+  GovernancePackPreview,
+  GovernancePackRecord
+} from '../types/governance-pack.js'
+import type { HistoricalRecommendationReport } from '../types/recommendation.js'
 
 interface ApiResponse<T = unknown> {
   success: boolean
@@ -60,6 +69,23 @@ export function useApi() {
     error,
     getSettingsStatus: () => request('/settings/status'),
     health: () => request('/api/health'),
+    getDeploymentCapabilities: () =>
+      request<DeploymentCapabilityReport>('/system/deployment-capabilities'),
+    getProviderCapabilities: () =>
+      request<ProviderInventory>('/settings/providers'),
+    getHistoricalRecommendations: (input: {
+      projectPath: string
+      windowDays?: number
+      riskContext?: {
+        expectedPaths: string[]
+        expectedChangedFiles: number
+        expectedChangedBytes: number
+      }
+    }) =>
+      request<HistoricalRecommendationReport>('/recommendations/historical', {
+        method: 'POST',
+        body: JSON.stringify(input)
+      }),
     getAgentConfig: () => request('/settings/agents'),
     updateAgentConfig: (config: unknown) =>
       request('/settings/agents', {
@@ -103,13 +129,42 @@ export function useApi() {
         method: 'PUT',
         body: JSON.stringify({ policy })
       }),
-    getTaskTemplates: () => request('/governance/task-templates?includeDisabled=true'),
+    getTaskTemplates: () =>
+      request('/governance/task-templates?includeDisabled=true'),
     createTaskTemplate: (template: unknown) =>
       request('/governance/task-templates', {
         method: 'POST',
         body: JSON.stringify(template)
       }),
     getTaskTemplateMetrics: () => request('/governance/task-template-metrics'),
+    getGovernancePacks: () =>
+      request<GovernancePackRecord[]>('/governance/packs'),
+    validateGovernancePack: (input: unknown) =>
+      request<GovernancePackPreview>('/governance/packs/validate', {
+        method: 'POST',
+        body: JSON.stringify(input)
+      }),
+    importGovernancePack: (input: GovernancePackExport) =>
+      request<GovernancePackRecord>('/governance/packs/import', {
+        method: 'POST',
+        body: JSON.stringify(input)
+      }),
+    getGovernancePackImpact: (id: string, projectPath?: string) => {
+      const query = projectPath
+        ? `?projectPath=${encodeURIComponent(projectPath)}`
+        : ''
+      return request<GovernancePackPreview>(
+        `/governance/packs/${encodeURIComponent(id)}/impact${query}`
+      )
+    },
+    activateGovernancePack: (
+      id: string,
+      activation: GovernancePackActivationRequest
+    ) =>
+      request(`/governance/packs/${encodeURIComponent(id)}/activate`, {
+        method: 'POST',
+        body: JSON.stringify(activation)
+      }),
     downloadObservability
   }
 }

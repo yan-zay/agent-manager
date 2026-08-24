@@ -49,7 +49,9 @@
           >
             <div class="project-option">
               <span class="project-name">{{ project.name }}</span>
-              <el-tag v-if="project.isGitRepo" type="success" size="small">Git</el-tag>
+              <el-tag v-if="project.isGitRepo" type="success" size="small"
+                >Git</el-tag
+              >
               <span v-if="project.currentBranch" class="project-branch">{{
                 project.currentBranch
               }}</span>
@@ -69,18 +71,27 @@
           <el-option-group v-if="branches.current" label="当前分支">
             <el-option :label="branches.current" :value="branches.current">
               <span>{{ branches.current }}</span>
-              <el-tag type="success" size="small" style="margin-left: 8px">当前</el-tag>
+              <el-tag type="success" size="small" style="margin-left: 8px"
+                >当前</el-tag
+              >
             </el-option>
           </el-option-group>
           <el-option-group v-if="branches.local.length > 0" label="本地分支">
-            <el-option v-for="b in branches.local" :key="b" :label="b" :value="b" />
+            <el-option
+              v-for="b in branches.local"
+              :key="b"
+              :label="b"
+              :value="b"
+            />
           </el-option-group>
         </el-select>
       </el-form-item>
       <el-form-item v-if="isGitRepo" label="隔离模式">
         <el-radio-group v-model="form.workspaceMode">
           <el-radio value="strict_branch">严格分支（默认）</el-radio>
-          <el-radio value="worktree">可选 worktree（同项目并行/保留现场）</el-radio>
+          <el-radio value="worktree"
+            >可选 worktree（同项目并行/保留现场）</el-radio
+          >
         </el-radio-group>
       </el-form-item>
       <el-alert
@@ -91,6 +102,14 @@
         show-icon
         title="worktree 会创建独立目录并占用额外磁盘；超预算时拒绝新建，不清理旧现场"
       />
+
+      <el-divider content-position="left">复合任务依赖</el-divider>
+      <el-form-item label="上游任务">
+        <TaskDependencySelector
+          v-model="form.dependencyTaskIds"
+          :candidates="dependencyCandidates"
+        />
+      </el-form-item>
 
       <el-divider content-position="left">任务级证据门禁</el-divider>
       <el-form-item label="允许路径">
@@ -111,9 +130,17 @@
       </el-form-item>
       <el-form-item label="预计范围">
         <div class="risk-scale-inputs">
-          <el-input-number v-model="form.expectedChangedFiles" :min="0" :max="1000000" />
+          <el-input-number
+            v-model="form.expectedChangedFiles"
+            :min="0"
+            :max="1000000"
+          />
           <span>个文件</span>
-          <el-input-number v-model="form.expectedChangedKiB" :min="0" :max="10737418240" />
+          <el-input-number
+            v-model="form.expectedChangedKiB"
+            :min="0"
+            :max="10737418240"
+          />
           <span>KiB</span>
         </div>
       </el-form-item>
@@ -190,9 +217,14 @@
         aria-label="无人值守执行授权摘要"
       >
         <h4>本次授权边界</h4>
-        <p><strong>目标仓库：</strong>{{ selectedProject?.path || '未选择' }}</p>
+        <p>
+          <strong>目标仓库：</strong>{{ selectedProject?.path || '未选择' }}
+        </p>
         <p><strong>基础分支：</strong>{{ form.branch || '未选择' }}</p>
-        <p><strong>写权限：</strong>仅任务分支中的 workspace-write，仍受 allow/deny 路径门禁约束</p>
+        <p>
+          <strong>写权限：</strong>仅任务分支中的 workspace-write，仍受
+          allow/deny 路径门禁约束
+        </p>
         <p v-if="resourceSettingsLoading">正在读取控制面硬预算…</p>
         <el-alert
           v-else-if="resourceSettingsError"
@@ -205,26 +237,37 @@
         <template v-else-if="resourceSettings">
           <p>
             <strong>任务硬预算：</strong>
-            {{ formatInteger(resourceSettings.taskBudgetDefaults.tokens) }} Token；预估费用
-            US${{ formatUsd(resourceSettings.taskBudgetDefaults.estimatedCostUsd) }}；最长
-            {{ formatDuration(resourceSettings.taskBudgetDefaults.wallClockMs) }}
+            {{ formatInteger(resourceSettings.taskBudgetDefaults.tokens) }}
+            Token；预估费用 US${{
+              formatUsd(resourceSettings.taskBudgetDefaults.estimatedCostUsd)
+            }}；最长
+            {{
+              formatDuration(resourceSettings.taskBudgetDefaults.wallClockMs)
+            }}
           </p>
           <p>
             <strong>数据/进程预算：</strong>artifact
-            {{ formatBytes(resourceSettings.taskBudgetDefaults.artifactBytes) }}；输出
-            {{ formatBytes(resourceSettings.taskBudgetDefaults.outputBytes) }}；进程 RSS
-            {{ formatBytes(resourceSettings.taskBudgetDefaults.processRssBytes) }}
+            {{
+              formatBytes(resourceSettings.taskBudgetDefaults.artifactBytes)
+            }}；输出
+            {{
+              formatBytes(resourceSettings.taskBudgetDefaults.outputBytes)
+            }}；进程 RSS
+            {{
+              formatBytes(resourceSettings.taskBudgetDefaults.processRssBytes)
+            }}
           </p>
         </template>
         <p class="git-no-go">
-          系统不会自动 commit、push、merge、rollback、删除未知文件或标记 completed；最终验收始终由人工完成。
+          系统不会自动 commit、push、merge、rollback、删除未知文件或标记
+          completed；最终验收始终由人工完成。
         </p>
       </section>
       <el-form-item v-if="form.autoExecute" label="风险确认" required>
         <el-checkbox
-          v-model="autoExecuteRiskConfirmed"
+          v-model="riskConfirmation"
           class="unattended-risk-confirmation"
-          :disabled="!resourceSettings"
+          :disabled="!resourceSettings || !isRiskAssessmentCurrent"
         >
           我已理解上述风险，并授权本任务跳过方案人工批准
         </el-checkbox>
@@ -238,17 +281,26 @@
     </el-form>
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="loading" @click="handleCreate">创建</el-button>
+      <el-button type="primary" :loading="loading" @click="handleCreate"
+        >创建</el-button
+      >
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useTaskApi } from '../composables/useTaskApi.js'
 import { useApi } from '../composables/useApi.js'
-import type { CreateTaskRequest, RiskPolicyDecision, TaskTemplateRecord } from '../types/task.js'
+import TaskDependencySelector from './TaskDependencySelector.vue'
+import type {
+  CreateTaskRequest,
+  RiskAssessmentRequest,
+  RiskPolicyDecision,
+  TaskDependencyCandidate,
+  TaskTemplateRecord
+} from '../types/task.js'
 
 const { getBranches, listTaskTemplates, assessTaskRisk } = useTaskApi()
 const { getResourceSettings } = useApi()
@@ -267,11 +319,19 @@ interface ResourceSettingsSnapshot {
 interface Props {
   modelValue: boolean
   loading?: boolean
-  projects: Array<{ name: string; path: string; isGitRepo: boolean; currentBranch?: string }>
+  projects: Array<{
+    name: string
+    path: string
+    isGitRepo: boolean
+    currentBranch?: string
+  }>
   loadingProjects?: boolean
+  dependencyCandidates?: TaskDependencyCandidate[]
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  dependencyCandidates: () => []
+})
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
@@ -280,7 +340,7 @@ const emit = defineEmits<{
 
 const visible = computed({
   get: () => props.modelValue,
-  set: value => emit('update:modelValue', value),
+  set: (value) => emit('update:modelValue', value)
 })
 
 const form = ref({
@@ -300,9 +360,14 @@ const form = ref({
   expectedChangedFiles: 10,
   expectedChangedKiB: 256,
   workspaceMode: 'strict_branch' as 'strict_branch' | 'worktree',
+  dependencyTaskIds: [] as string[]
 })
 const taskTemplates = ref<TaskTemplateRecord[]>([])
 const riskAssessment = ref<RiskPolicyDecision | null>(null)
+const assessedCanonicalInput = ref('')
+const confirmedClientInputSha256 = ref('')
+let riskAssessmentRequestVersion = 0
+let riskAssessmentTimer: ReturnType<typeof setTimeout> | undefined
 const formStartedAt = ref(new Date().toISOString())
 const autoExecuteRiskConfirmed = ref(false)
 const resourceSettings = ref<ResourceSettingsSnapshot | null>(null)
@@ -313,42 +378,124 @@ const filteredProjects = ref(props.projects)
 const branches = ref<{ current: string; local: string[]; remote: string[] }>({
   current: '',
   local: [],
-  remote: [],
+  remote: []
 })
 
 const isGitRepo = computed(() => {
   if (!form.value.projectPath) return false
-  const project = props.projects.find(p => p.path === form.value.projectPath)
+  const project = props.projects.find((p) => p.path === form.value.projectPath)
   return project?.isGitRepo || false
 })
 
 watch(
   () => props.projects,
-  newProjects => {
+  (newProjects) => {
     filteredProjects.value = newProjects
   }
 )
 
-watch(isGitRepo, enabled => {
+watch(isGitRepo, (enabled) => {
   if (!enabled) {
     form.value.autoExecute = false
     autoExecuteRiskConfirmed.value = false
   }
 })
 const selectedProject = computed(() =>
-  props.projects.find(project => project.path === form.value.projectPath)
+  props.projects.find((project) => project.path === form.value.projectPath)
 )
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+    return `{${entries.join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+function currentRiskAssessmentRequest(): RiskAssessmentRequest {
+  return {
+    projectPath: form.value.projectPath,
+    pathPolicy: {
+      allow: parsePatterns(form.value.allowedPathsText),
+      deny: parsePatterns(form.value.deniedPathsText)
+    },
+    riskContext: {
+      expectedPaths: parsePatterns(form.value.allowedPathsText),
+      expectedChangedFiles: form.value.expectedChangedFiles,
+      expectedChangedBytes: form.value.expectedChangedKiB * 1024
+    },
+    hasVerificationWaiver: form.value.verificationWaiverEnabled,
+    requestedDirectExecution: true
+  }
+}
+
+const currentRiskCanonicalInput = computed(() =>
+  canonicalJson({
+    assessment: currentRiskAssessmentRequest(),
+    verificationWaiver: form.value.verificationWaiverEnabled
+      ? {
+          reason: form.value.verificationWaiverReason.trim(),
+          expiresAt: form.value.verificationWaiverExpiresAt
+        }
+      : null
+  })
+)
+
+const isRiskAssessmentCurrent = computed(
+  () =>
+    form.value.autoExecute &&
+    Boolean(riskAssessment.value?.inputSha256) &&
+    assessedCanonicalInput.value === currentRiskCanonicalInput.value
+)
+
+const riskConfirmation = computed({
+  get: () =>
+    autoExecuteRiskConfirmed.value &&
+    isRiskAssessmentCurrent.value &&
+    confirmedClientInputSha256.value === riskAssessment.value?.inputSha256,
+  set: (confirmed: boolean) => {
+    autoExecuteRiskConfirmed.value = confirmed && isRiskAssessmentCurrent.value
+    confirmedClientInputSha256.value =
+      confirmed && isRiskAssessmentCurrent.value
+        ? riskAssessment.value?.inputSha256 || ''
+        : ''
+  }
+})
+
+function invalidateRiskAssessment(scheduleRefresh = true): void {
+  riskAssessmentRequestVersion += 1
+  if (riskAssessmentTimer) clearTimeout(riskAssessmentTimer)
+  riskAssessmentTimer = undefined
+  riskAssessment.value = null
+  assessedCanonicalInput.value = ''
+  autoExecuteRiskConfirmed.value = false
+  confirmedClientInputSha256.value = ''
+  if (scheduleRefresh && form.value.autoExecute && form.value.projectPath) {
+    riskAssessmentTimer = setTimeout(() => {
+      riskAssessmentTimer = undefined
+      void loadRiskAssessment()
+    }, 200)
+  }
+}
 
 watch(
   () => form.value.autoExecute,
-  enabled => {
-    autoExecuteRiskConfirmed.value = false
+  (enabled) => {
+    invalidateRiskAssessment(false)
     if (enabled) {
       void loadResourceSettings()
       void loadRiskAssessment()
-    } else riskAssessment.value = null
+    }
   }
 )
+
+watch(currentRiskCanonicalInput, (next, previous) => {
+  if (next !== previous) invalidateRiskAssessment()
+})
 
 onMounted(async () => {
   try {
@@ -358,12 +505,17 @@ onMounted(async () => {
   }
 })
 
+onBeforeUnmount(() => {
+  riskAssessmentRequestVersion += 1
+  if (riskAssessmentTimer) clearTimeout(riskAssessmentTimer)
+})
+
 function parsePatterns(value: string): string[] {
   return [
     ...new Set(
       value
         .split(/\r?\n/)
-        .map(pattern => pattern.trim())
+        .map((pattern) => pattern.trim())
         .filter(Boolean)
     )
   ]
@@ -371,22 +523,28 @@ function parsePatterns(value: string): string[] {
 
 async function loadRiskAssessment() {
   if (!form.value.autoExecute || !form.value.projectPath) return
+  const requestVersion = ++riskAssessmentRequestVersion
+  const canonicalInput = currentRiskCanonicalInput.value
+  const request = currentRiskAssessmentRequest()
   try {
-    riskAssessment.value = await assessTaskRisk({
-      projectPath: form.value.projectPath,
-      pathPolicy: {
-        allow: parsePatterns(form.value.allowedPathsText),
-        deny: parsePatterns(form.value.deniedPathsText)
-      },
-      riskContext: {
-        expectedPaths: parsePatterns(form.value.allowedPathsText),
-        expectedChangedFiles: form.value.expectedChangedFiles,
-        expectedChangedBytes: form.value.expectedChangedKiB * 1024
-      },
-      hasVerificationWaiver: form.value.verificationWaiverEnabled,
-      requestedDirectExecution: true
-    })
+    const decision = await assessTaskRisk(request)
+    if (
+      requestVersion !== riskAssessmentRequestVersion ||
+      canonicalInput !== currentRiskCanonicalInput.value ||
+      !form.value.autoExecute
+    ) {
+      return
+    }
+    riskAssessment.value = decision
+    assessedCanonicalInput.value = canonicalInput
   } catch (error) {
+    if (
+      requestVersion !== riskAssessmentRequestVersion ||
+      canonicalInput !== currentRiskCanonicalInput.value ||
+      !form.value.autoExecute
+    ) {
+      return
+    }
     riskAssessment.value = {
       policyVersion: 0,
       policySha256: '',
@@ -396,11 +554,14 @@ async function loadRiskAssessment() {
       directExecutionAllowed: false,
       reasons: [error instanceof Error ? error.message : '风险策略评估失败']
     }
+    assessedCanonicalInput.value = canonicalInput
   }
 }
 
 function applyTemplate(templateId: string) {
-  const selected = taskTemplates.value.find(template => template.id === templateId)
+  const selected = taskTemplates.value.find(
+    (template) => template.id === templateId
+  )
   if (!selected) return
   const template = selected.template
   form.value.name = template.name || form.value.name
@@ -409,7 +570,8 @@ function applyTemplate(templateId: string) {
   form.value.branch = template.branch || form.value.branch
   form.value.allowedPathsText = (template.pathPolicy?.allow || []).join('\n')
   form.value.deniedPathsText = (template.pathPolicy?.deny || []).join('\n')
-  form.value.expectedChangedFiles = template.riskContext?.expectedChangedFiles || 10
+  form.value.expectedChangedFiles =
+    template.riskContext?.expectedChangedFiles || 10
   form.value.expectedChangedKiB = Math.ceil(
     (template.riskContext?.expectedChangedBytes || 256 * 1024) / 1024
   )
@@ -419,6 +581,7 @@ function applyTemplate(templateId: string) {
   // These fields are authorization, never template data.
   form.value.autoExecute = false
   form.value.verificationWaiverEnabled = false
+  form.value.dependencyTaskIds = []
   autoExecuteRiskConfirmed.value = false
 }
 
@@ -433,7 +596,8 @@ async function loadResourceSettings() {
     }
     resourceSettings.value = response.data as ResourceSettingsSnapshot
   } catch (error) {
-    resourceSettingsError.value = error instanceof Error ? error.message : '读取预算失败'
+    resourceSettingsError.value =
+      error instanceof Error ? error.message : '读取预算失败'
   } finally {
     resourceSettingsLoading.value = false
   }
@@ -461,7 +625,7 @@ function formatBytes(value: number) {
 function searchProjects(query: string) {
   if (query) {
     filteredProjects.value = props.projects.filter(
-      project =>
+      (project) =>
         project.name.toLowerCase().includes(query.toLowerCase()) ||
         project.path.toLowerCase().includes(query.toLowerCase())
     )
@@ -471,7 +635,7 @@ function searchProjects(query: string) {
 }
 
 async function handleProjectChange(projectPath: string) {
-  const project = props.projects.find(p => p.path === projectPath)
+  const project = props.projects.find((p) => p.path === projectPath)
   if (project?.isGitRepo) {
     await loadBranches(projectPath)
   } else {
@@ -500,6 +664,10 @@ function handleCreate() {
     ElMessage.warning('请先确认无人值守执行的高风险提示')
     return
   }
+  if (form.value.autoExecute && !isRiskAssessmentCurrent.value) {
+    ElMessage.warning('风险输入已变化，请等待当前风险策略重新评估并再次确认')
+    return
+  }
   if (form.value.autoExecute && !resourceSettings.value) {
     ElMessage.warning('尚未取得控制面任务硬预算，不能创建无人值守任务')
     return
@@ -523,7 +691,7 @@ function handleCreate() {
     ElMessage.warning('验证豁免必须设置未来的到期时间')
     return
   }
-  const project = props.projects.find(p => p.path === form.value.projectPath)
+  const project = props.projects.find((p) => p.path === form.value.projectPath)
   emit('create', {
     name: form.value.name,
     requirement: form.value.requirement,
@@ -543,7 +711,9 @@ function handleCreate() {
     verificationWaiver: form.value.verificationWaiverEnabled
       ? {
           reason: form.value.verificationWaiverReason.trim(),
-          expiresAt: new Date(form.value.verificationWaiverExpiresAt).toISOString()
+          expiresAt: new Date(
+            form.value.verificationWaiverExpiresAt
+          ).toISOString()
         }
       : undefined,
     riskContext: {
@@ -554,6 +724,7 @@ function handleCreate() {
     templateId: form.value.templateId || undefined,
     formStartedAt: formStartedAt.value,
     workspaceMode: form.value.workspaceMode,
+    dependencyTaskIds: [...form.value.dependencyTaskIds]
   })
   // 重置表单
   form.value = {
@@ -573,9 +744,13 @@ function handleCreate() {
     expectedChangedFiles: 10,
     expectedChangedKiB: 256,
     workspaceMode: 'strict_branch' as 'strict_branch' | 'worktree',
+    dependencyTaskIds: [] as string[]
   }
   formStartedAt.value = new Date().toISOString()
   autoExecuteRiskConfirmed.value = false
+  confirmedClientInputSha256.value = ''
+  assessedCanonicalInput.value = ''
+  riskAssessment.value = null
   resourceSettings.value = null
   resourceSettingsError.value = ''
 }

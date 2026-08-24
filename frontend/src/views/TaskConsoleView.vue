@@ -22,7 +22,9 @@
           :class="{ 'conversation-focus': conversationFocus }"
         >
           <div class="mobile-back-bar">
-            <el-button text :icon="ArrowLeft" @click="closeMobileDetail">返回任务列表</el-button>
+            <el-button text :icon="ArrowLeft" @click="closeMobileDetail"
+              >返回任务列表</el-button
+            >
           </div>
           <!-- 任务头部 -->
           <TaskHeader
@@ -51,7 +53,11 @@
             <div class="requirement-text">{{ selectedTask.requirement }}</div>
           </div>
 
-          <div class="workspace-switcher" role="tablist" aria-label="任务详情视图">
+          <div
+            class="workspace-switcher"
+            role="tablist"
+            aria-label="任务详情视图"
+          >
             <button
               type="button"
               role="tab"
@@ -71,12 +77,16 @@
             >
               执行过程
               <span>{{
-                selectedTask.executionVersions.length + selectedTask.codeReviews.length
+                selectedTask.executionVersions.length +
+                selectedTask.codeReviews.length
               }}</span>
             </button>
           </div>
 
-          <div class="task-detail-workspace" :class="'show-' + activeWorkspacePane">
+          <div
+            class="task-detail-workspace"
+            :class="'show-' + activeWorkspacePane"
+          >
             <!-- 历史消息独立占满可用高度，不再被其他详情面板挤压。 -->
             <section class="conversation-panel" aria-label="历史消息">
               <header class="panel-heading conversation-heading">
@@ -85,8 +95,14 @@
                   <span>{{ selectedTask.messages.length }} 条完整记录</span>
                 </div>
                 <div class="message-scroll-actions">
-                  <el-button size="small" text :icon="Top" @click="scrollToTop">最早</el-button>
-                  <el-button size="small" text :icon="Bottom" @click="scrollToBottom"
+                  <el-button size="small" text :icon="Top" @click="scrollToTop"
+                    >最早</el-button
+                  >
+                  <el-button
+                    size="small"
+                    text
+                    :icon="Bottom"
+                    @click="scrollToBottom"
                     >最新</el-button
                   >
                   <el-button
@@ -125,8 +141,28 @@
                   :verification-waiver="selectedTask.verificationWaiver"
                 />
 
+                <TaskDependencyPanel
+                  :task-id="String(selectedTask.id)"
+                  :initial-state="selectedTask.dependencyState"
+                />
+
+                <EvidenceReferencePanel
+                  :task-id="String(selectedTask.id)"
+                  :task-status="selectedTask.status"
+                  :auto-execute="selectedTask.autoExecute"
+                  :is-executing="selectedTask.isExecuting"
+                />
+
+                <DraftDeliveryPanel
+                  :task-id="String(selectedTask.id)"
+                  :task-status="selectedTask.status"
+                />
+
                 <details
-                  v-if="selectedTask.codeReviews && selectedTask.codeReviews.length > 0"
+                  v-if="
+                    selectedTask.codeReviews &&
+                    selectedTask.codeReviews.length > 0
+                  "
                   class="supporting-details"
                   :open="selectedTask.status === 'reviewing'"
                 >
@@ -142,7 +178,10 @@
                 </details>
 
                 <details
-                  v-if="selectedTask.planVersions && selectedTask.planVersions.length > 1"
+                  v-if="
+                    selectedTask.planVersions &&
+                    selectedTask.planVersions.length > 1
+                  "
                   class="supporting-details"
                 >
                   <summary>
@@ -156,17 +195,25 @@
                 </details>
 
                 <TaskTimeline
-                  v-if="selectedTask.messages && selectedTask.messages.length > 0"
+                  v-if="
+                    selectedTask.messages && selectedTask.messages.length > 0
+                  "
                   :messages="selectedTask.messages"
                 />
 
                 <TokenCostTrend
-                  v-if="selectedTask.tokenUsage && selectedTask.tokenUsage.length > 0"
+                  v-if="
+                    selectedTask.tokenUsage &&
+                    selectedTask.tokenUsage.length > 0
+                  "
                   :token-usage="selectedTask.tokenUsage"
                 />
 
                 <AgentConfigPanel
-                  v-if="selectedTask.agentConfig && selectedTask.agentConfig.length > 0"
+                  v-if="
+                    selectedTask.agentConfig &&
+                    selectedTask.agentConfig.length > 0
+                  "
                   :task-id="String(selectedTask.id)"
                   :agent-config="selectedTask.agentConfig"
                 />
@@ -174,7 +221,10 @@
                 <VerificationProfileEditor
                   v-if="verificationProfileProjectPath"
                   :project-path="verificationProfileProjectPath"
-                  :readonly="selectedTask.isExecuting || ['executing', 'reviewing'].includes(selectedTask.status)"
+                  :readonly="
+                    selectedTask.isExecuting ||
+                    ['executing', 'reviewing'].includes(selectedTask.status)
+                  "
                 />
                 <el-alert
                   v-else-if="selectedTask.workspaceMode === 'worktree'"
@@ -184,6 +234,10 @@
                   show-icon
                   title="无法确定源仓库 Verification Profile"
                   description="该 worktree 任务缺少 sourceProjectPath。为避免错误读写 worktree 路径下的配置，Verification Profile 已禁用。"
+                />
+                <TaskRecommendationPanel
+                  v-if="verificationProfileProjectPath"
+                  :project-path="verificationProfileProjectPath"
                 />
               </div>
             </aside>
@@ -202,7 +256,12 @@
       <el-alert type="warning" :closable="false" show-icon>
         <template #title>
           <span>WebSocket 连接断开，实时更新不可用</span>
-          <el-button type="primary" size="small" @click="wsReconnect" style="margin-left: 12px">
+          <el-button
+            type="primary"
+            size="small"
+            @click="wsReconnect"
+            style="margin-left: 12px"
+          >
             重新连接
           </el-button>
         </template>
@@ -215,11 +274,16 @@
       :loading="loading"
       :projects="projects"
       :loading-projects="loadingProjects"
+      :dependency-candidates="taskDependencyCandidates"
       @create="handleCreateTask"
     />
 
     <!-- 人工确认对话框 -->
-    <ApproveDialog v-model="showApproveDialog" :loading="loading" @approve="handleApprove" />
+    <ApproveDialog
+      v-model="showApproveDialog"
+      :loading="loading"
+      @approve="handleApprove"
+    />
 
     <!-- 运行记录对话框 -->
     <RunDetailDialog
@@ -240,7 +304,11 @@ import TaskList from '../components/TaskList.vue'
 import TaskHeader from '../components/TaskHeader.vue'
 import MessageList from '../components/MessageList.vue'
 import ExecutionProcessPanel from '../components/ExecutionProcessPanel.vue'
+import TaskDependencyPanel from '../components/TaskDependencyPanel.vue'
+import EvidenceReferencePanel from '../components/EvidenceReferencePanel.vue'
+import DraftDeliveryPanel from '../components/DraftDeliveryPanel.vue'
 import VerificationProfileEditor from '../components/VerificationProfileEditor.vue'
+import TaskRecommendationPanel from '../components/TaskRecommendationPanel.vue'
 import ChatInput from '../components/ChatInput.vue'
 import CreateTaskDialog from '../components/CreateTaskDialog.vue'
 import ApproveDialog from '../components/ApproveDialog.vue'
@@ -250,7 +318,12 @@ import PlanDiff from '../components/PlanDiff.vue'
 import TokenCostTrend from '../components/TokenCostTrend.vue'
 import AgentConfigPanel from '../components/AgentConfigPanel.vue'
 import RunDetailDialog from '../components/RunDetailDialog.vue'
-import type { TaskStatus, TaskSession, CreateTaskRequest } from '../types/task.js'
+import type {
+  TaskStatus,
+  TaskSession,
+  CreateTaskRequest
+} from '../types/task.js'
+import { createTaskSelectionGuard } from '../utils/taskSelectionGuard.js'
 import { getVerificationProfileProjectPath } from '../utils/verificationProfile.js'
 
 const {
@@ -292,7 +365,17 @@ const currentPage = ref(1)
 const totalTasks = ref(0)
 const totalPages = ref(0)
 const hasMoreTasks = computed(() => currentPage.value < totalPages.value)
+const taskDependencyCandidates = computed(() =>
+  tasks.value.map((task) => ({
+    id: String(task.id),
+    name: task.name,
+    status: task.status,
+    ...(task.projectName ? { projectName: task.projectName } : {}),
+    ...(task.projectPath ? { projectPath: task.projectPath } : {})
+  }))
+)
 let taskListRequestSequence = 0
+const taskSelectionGuard = createTaskSelectionGuard()
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 const expandedMessages = ref<Record<string, boolean>>({})
 const stopping = ref(false)
@@ -328,7 +411,7 @@ watch(
 )
 
 // 监听 WebSocket 错误
-watch(wsError, newError => {
+watch(wsError, (newError) => {
   if (newError) {
     ElMessage.error(`WebSocket 错误: ${newError}`)
     wsError.value = null
@@ -355,7 +438,9 @@ function handleSearch(query: string) {
 }
 
 function syncTaskSummary(task: TaskSession) {
-  const index = tasks.value.findIndex(item => String(item.id) === String(task.id))
+  const index = tasks.value.findIndex(
+    (item) => String(item.id) === String(task.id)
+  )
   if (index < 0) return
   tasks.value[index] = {
     ...tasks.value[index],
@@ -382,6 +467,7 @@ function scrollToTop() {
 }
 
 function closeMobileDetail() {
+  taskSelectionGuard.clear()
   unsubscribeTask()
   selectedTask.value = null
   generating.value = false
@@ -434,38 +520,64 @@ async function loadProjects() {
 }
 
 async function selectTask(task: TaskSession) {
+  const taskId = String(task.id)
+  const selection = taskSelectionGuard.begin(taskId)
+  const switchingTask = String(selectedTask.value?.id || '') !== taskId
+  unsubscribeTask()
+  if (switchingTask) {
+    selectedTask.value = null
+    generating.value = false
+    activeWorkspacePane.value = 'conversation'
+    conversationFocus.value = false
+  }
   try {
-    unsubscribeTask()
-    if (String(selectedTask.value?.id || '') !== String(task.id)) {
-      activeWorkspacePane.value = 'conversation'
-      conversationFocus.value = false
+    const loadedTask = await getTask(taskId)
+    if (!taskSelectionGuard.isCurrent(selection)) return
+    if (String(loadedTask.id) !== taskId) {
+      throw new Error('任务详情响应与当前选择不匹配')
     }
-    selectedTask.value = await getTask(String(task.id))
-    generating.value = selectedTask.value.isExecuting
+    selectedTask.value = loadedTask
+    generating.value = loadedTask.isExecuting
 
     subscribeTask(
-      String(task.id),
-      updatedTask => {
+      taskId,
+      (updatedTask) => {
+        if (
+          !taskSelectionGuard.isCurrent(selection) ||
+          String(updatedTask.id) !== taskId
+        ) {
+          return
+        }
         selectedTask.value = updatedTask
         generating.value = updatedTask.isExecuting
         syncTaskSummary(updatedTask)
         nextTick(() => scrollToBottom())
       },
-      newMessage => {
-        if (selectedTask.value) {
+      (newMessage) => {
+        if (
+          taskSelectionGuard.isCurrent(selection) &&
+          String(selectedTask.value?.id || '') === taskId &&
+          selectedTask.value
+        ) {
           selectedTask.value.messages.push(newMessage)
           nextTick(() => scrollToBottom())
         }
       },
-      newStatus => {
-        if (selectedTask.value) {
+      (newStatus) => {
+        if (
+          taskSelectionGuard.isCurrent(selection) &&
+          String(selectedTask.value?.id || '') === taskId &&
+          selectedTask.value
+        ) {
           selectedTask.value.status = newStatus as TaskStatus
-          generating.value = newStatus === 'planning' || newStatus === 'executing'
+          generating.value =
+            newStatus === 'planning' || newStatus === 'executing'
           syncTaskSummary(selectedTask.value)
         }
       }
     )
   } catch (err) {
+    if (!taskSelectionGuard.isCurrent(selection)) return
     handleError(err, '加载任务详情失败')
   }
 }
@@ -522,7 +634,11 @@ async function handleStopTask() {
 async function handleApprove(data: { approved: boolean; feedback: string }) {
   if (!selectedTask.value) return
   try {
-    await approvePlan(String(selectedTask.value.id), data.approved, data.feedback)
+    await approvePlan(
+      String(selectedTask.value.id),
+      data.approved,
+      data.feedback
+    )
     showApproveDialog.value = false
     await selectTask(selectedTask.value)
     ElMessage.success(data.approved ? '方案已批准' : '方案已拒绝')
@@ -566,7 +682,7 @@ async function handleRequestChanges() {
         cancelButtonText: '取消',
         inputType: 'textarea',
         inputPlaceholder: '请输入具体、可验收的修改要求',
-        inputValidator: value => (value.trim() ? true : '修改要求不能为空')
+        inputValidator: (value) => (value.trim() ? true : '修改要求不能为空')
       }
     )
     await addExecutionGuidance(taskId, guidance.trim())
@@ -581,12 +697,18 @@ async function handleRequestChanges() {
 async function handleDeleteTask() {
   if (!selectedTask.value) return
   try {
-    await ElMessageBox.confirm('确定要删除这个任务吗？此操作不可恢复。', '确认删除', {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning'
-    })
+    await ElMessageBox.confirm(
+      '确定要删除这个任务吗？此操作不可恢复。',
+      '确认删除',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        type: 'warning'
+      }
+    )
     await deleteTask(String(selectedTask.value.id))
+    taskSelectionGuard.clear()
+    unsubscribeTask()
     selectedTask.value = null
     await loadTasks()
     ElMessage.success('任务已删除')
@@ -604,7 +726,11 @@ async function handleCleanupWorktree() {
     await ElMessageBox.confirm(
       '将验证并移除这个任务的受管 worktree。若仍有未提交变更，系统会拒绝并要求再次明确确认。',
       '清理 Worktree',
-      { confirmButtonText: '安全清理', cancelButtonText: '取消', type: 'warning' }
+      {
+        confirmButtonText: '安全清理',
+        cancelButtonText: '取消',
+        type: 'warning'
+      }
     )
     try {
       await cleanupTaskWorktree(taskId, false)
@@ -613,7 +739,11 @@ async function handleCleanupWorktree() {
       await ElMessageBox.confirm(
         'Worktree 仍有未提交变更。强制清理会永久删除该隔离现场中的未提交文件，是否继续？',
         '强制清理 Worktree',
-        { confirmButtonText: '确认永久删除', cancelButtonText: '取消', type: 'error' }
+        {
+          confirmButtonText: '确认永久删除',
+          cancelButtonText: '取消',
+          type: 'error'
+        }
       )
       await cleanupTaskWorktree(taskId, true)
     }
@@ -674,11 +804,15 @@ async function handleCommit() {
   if (!selectedTask.value) return
   const taskId = String(selectedTask.value.id)
   try {
-    const { value: message } = await ElMessageBox.prompt('请输入 commit 消息', '提交变更', {
-      confirmButtonText: '提交',
-      cancelButtonText: '取消',
-      inputValue: `AI task #${taskId}: ${selectedTask.value.name}`
-    })
+    const { value: message } = await ElMessageBox.prompt(
+      '请输入 commit 消息',
+      '提交变更',
+      {
+        confirmButtonText: '提交',
+        cancelButtonText: '取消',
+        inputValue: `AI task #${taskId}: ${selectedTask.value.name}`
+      }
+    )
     const result = await commitTask(
       taskId,
       message || `AI task #${taskId}: ${selectedTask.value.name}`
@@ -724,6 +858,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  taskSelectionGuard.clear()
   if (searchTimer) clearTimeout(searchTimer)
 })
 </script>

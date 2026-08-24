@@ -133,6 +133,7 @@
                 type="primary"
                 size="small"
                 :loading="savingAgents"
+                :disabled="hasAgentProviderErrors"
                 @click="saveAgentConfig"
               >
                 保存
@@ -152,10 +153,23 @@
                 <el-input v-model="agent.name" size="small" />
               </el-descriptions-item>
               <el-descriptions-item label="Provider">
-                <el-select v-model="agent.provider" size="small">
-                  <el-option label="Claude Code" value="claude-code" />
-                  <el-option label="Codex" value="codex" />
-                  <el-option label="CodeWhale" value="codewhale" />
+                <el-select
+                  v-model="agent.provider"
+                  :disabled="!providerInventory"
+                  size="small"
+                  @change="handleProviderChange(agent)"
+                >
+                  <el-option
+                    v-for="option in providerOptions(agent)"
+                    :key="option.providerId"
+                    :label="option.label"
+                    :value="option.providerId"
+                    :disabled="option.disabled"
+                    :class="{
+                      'provider-option-unavailable':
+                        option.configuredUnavailable
+                    }"
+                  />
                 </el-select>
               </el-descriptions-item>
               <el-descriptions-item label="CLI 路径">
@@ -164,16 +178,21 @@
               <el-descriptions-item label="模型">
                 <el-input
                   v-model="agent.model"
+                  :disabled="!supportsConfiguration(agent, 'model')"
                   size="small"
                   placeholder="使用 CLI 默认模型"
                 />
               </el-descriptions-item>
               <el-descriptions-item
-                v-if="agent.provider === 'codex'"
+                v-if="
+                  supportsConfiguration(agent, 'reasoningEffort') ||
+                  agent.reasoningEffort !== undefined
+                "
                 label="推理强度"
               >
                 <el-select
                   v-model="agent.reasoningEffort"
+                  :disabled="!supportsConfiguration(agent, 'reasoningEffort')"
                   size="small"
                   placeholder="使用 Codex 默认值"
                 >
@@ -186,11 +205,15 @@
                 </el-select>
               </el-descriptions-item>
               <el-descriptions-item
-                v-if="agent.provider === 'codex'"
+                v-if="
+                  supportsConfiguration(agent, 'serviceTier') ||
+                  agent.serviceTier !== undefined
+                "
                 label="速度"
               >
                 <el-select
                   v-model="agent.serviceTier"
+                  :disabled="!supportsConfiguration(agent, 'serviceTier')"
                   size="small"
                   placeholder="使用 Codex 默认值"
                 >
@@ -207,8 +230,25 @@
                 <el-switch v-model="agent.enabled" />
               </el-descriptions-item>
             </el-descriptions>
+            <el-alert
+              v-if="providerIssue(agent)"
+              class="provider-contract-error"
+              type="error"
+              :closable="false"
+              show-icon
+              title="已配置 Provider 当前不可用"
+              :description="providerIssue(agent) || undefined"
+            />
           </div>
         </el-card>
+
+        <HarnessCatalogPanel
+          :inventory="providerInventory"
+          :loading="providerCatalogLoading"
+          :error="providerCatalogError"
+        />
+
+        <GovernancePackCatalogPanel />
 
         <el-card class="box-card" shadow="never" style="margin-top: 16px">
           <template #header>
@@ -591,6 +631,8 @@
           </div>
         </el-card>
 
+        <DeploymentCapabilityPanel style="margin-top: 16px" />
+
         <GovernancePolicyPanel style="margin-top: 16px" />
 
         <!-- 系统统计 -->
@@ -631,7 +673,20 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useApi } from '../composables/useApi'
+import DeploymentCapabilityPanel from '../components/DeploymentCapabilityPanel.vue'
+import GovernancePackCatalogPanel from '../components/GovernancePackCatalogPanel.vue'
 import GovernancePolicyPanel from '../components/GovernancePolicyPanel.vue'
+import HarnessCatalogPanel from '../components/HarnessCatalogPanel.vue'
+import type {
+  HarnessRole,
+  ProviderInventory,
+  ProviderSelectOption
+} from '../types/provider.js'
+import {
+  findProviderManifest,
+  getConfiguredProviderIssue,
+  getProviderSelectOptions
+} from '../types/provider.js'
 
 interface CheckResult {
   key: string
@@ -663,6 +718,9 @@ const error = ref<string | null>(null)
 const status = ref<SettingsStatus | null>(null)
 const agentConfig = ref<AgentConfigEntry[]>([])
 const savingAgents = ref(false)
+const providerInventory = ref<ProviderInventory | null>(null)
+const providerCatalogLoading = ref(false)
+const providerCatalogError = ref<string | null>(null)
 const savingContentLimits = ref(false)
 const savingIterations = ref(false)
 const iterationError = ref<string | null>(null)
@@ -749,7 +807,7 @@ const taskFieldRows: Array<{ key: TaskFieldLimitKey; label: string }> = [
 ]
 
 interface AgentConfigEntry {
-  role: string
+  role: HarnessRole
   name: string
   provider: string
   cliPath: string
@@ -757,6 +815,48 @@ interface AgentConfigEntry {
   reasoningEffort?: string
   serviceTier?: string
   enabled: boolean
+}
+
+const hasAgentProviderErrors = computed(
+  () =>
+    !providerInventory.value ||
+    agentConfig.value.some((agent) => providerIssue(agent) !== null)
+)
+
+function providerOptions(agent: AgentConfigEntry): ProviderSelectOption[] {
+  return getProviderSelectOptions(
+    providerInventory.value,
+    agent.role,
+    agent.provider
+  )
+}
+
+function providerIssue(agent: AgentConfigEntry): string | null {
+  return getConfiguredProviderIssue(
+    providerInventory.value,
+    agent.role,
+    agent.provider
+  )
+}
+
+function supportsConfiguration(
+  agent: AgentConfigEntry,
+  capability: 'model' | 'reasoningEffort' | 'serviceTier'
+): boolean {
+  return (
+    findProviderManifest(providerInventory.value, agent.provider)?.capabilities
+      .configuration[capability] === true
+  )
+}
+
+function handleProviderChange(agent: AgentConfigEntry): void {
+  const manifest = findProviderManifest(providerInventory.value, agent.provider)
+  if (!manifest) return
+  agent.cliPath = manifest.defaultExecutable
+  if (!manifest.capabilities.configuration.model) delete agent.model
+  if (!manifest.capabilities.configuration.reasoningEffort)
+    delete agent.reasoningEffort
+  if (!manifest.capabilities.configuration.serviceTier) delete agent.serviceTier
 }
 
 function getAgentBadgeClass(role: string): string {
@@ -801,6 +901,24 @@ async function loadAgentConfig() {
     }
   } catch (err) {
     console.error('Failed to load agent config:', err)
+  }
+}
+
+async function loadProviderCapabilities() {
+  providerCatalogLoading.value = true
+  providerCatalogError.value = null
+  try {
+    const res = await api.getProviderCapabilities()
+    if (res.success && res.data) {
+      providerInventory.value = res.data
+    } else {
+      providerCatalogError.value = res.error || 'Provider 契约目录加载失败'
+    }
+  } catch (err) {
+    providerCatalogError.value =
+      err instanceof Error ? err.message : 'Provider 契约目录加载失败'
+  } finally {
+    providerCatalogLoading.value = false
   }
 }
 
@@ -918,6 +1036,10 @@ async function probeAgent(role: string) {
 }
 
 async function saveAgentConfig() {
+  if (hasAgentProviderErrors.value) {
+    ElMessage.error('Provider 契约目录未就绪或配置不满足角色契约，不能保存')
+    return
+  }
   savingAgents.value = true
   try {
     const res = await api.updateAgentConfig(agentConfig.value)
@@ -972,6 +1094,7 @@ async function saveIterationConfig() {
 onMounted(() => {
   window.addEventListener('resize', updateViewport)
   loadStatus()
+  loadProviderCapabilities()
   loadAgentConfig()
   loadContentLimits()
   loadIterationConfig()
@@ -1018,6 +1141,14 @@ onBeforeUnmount(() => {
 
 .agent-config-item:last-child {
   margin-bottom: 0;
+}
+
+.provider-contract-error {
+  margin-top: 8px;
+}
+
+:deep(.provider-option-unavailable) {
+  color: var(--el-color-danger) !important;
 }
 
 .agent-badge {

@@ -16,7 +16,9 @@ import type {
   VerificationCommand,
   VerificationProfile,
   TaskTemplateRecord,
-  RiskPolicyDecision
+  RiskPolicyDecision,
+  RiskAssessmentRequest,
+  TaskDependencyState
 } from '../types/task.js'
 
 const API_BASE = '/api/v1/tasks'
@@ -168,6 +170,22 @@ export function useTaskApi() {
     })
   }
 
+  /** 获取控制面权威依赖准入投影。 */
+  async function getTaskDependencies(taskId: string): Promise<TaskDependencyState> {
+    return request<TaskDependencyState>(`${API_BASE}/${taskId}/dependencies`)
+  }
+
+  /** 原子替换尚未取得执行授权的任务依赖。 */
+  async function updateTaskDependencies(
+    taskId: string,
+    dependencyTaskIds: string[]
+  ): Promise<TaskDependencyState> {
+    return request<TaskDependencyState>(`${API_BASE}/${taskId}/dependencies`, {
+      method: 'PUT',
+      body: JSON.stringify({ dependencyTaskIds })
+    })
+  }
+
   /**
    * 删除任务
    */
@@ -277,13 +295,7 @@ export function useTaskApi() {
     return request('/api/v1/governance/task-templates')
   }
 
-  async function assessTaskRisk(input: {
-    projectPath: string
-    pathPolicy: { allow: string[]; deny: string[] }
-    riskContext: { expectedPaths: string[]; expectedChangedFiles: number; expectedChangedBytes: number }
-    hasVerificationWaiver: boolean
-    requestedDirectExecution: boolean
-  }): Promise<RiskPolicyDecision> {
+  async function assessTaskRisk(input: RiskAssessmentRequest): Promise<RiskPolicyDecision> {
     return request('/api/v1/governance/risk-assessment', {
       method: 'POST',
       body: JSON.stringify(input)
@@ -412,6 +424,8 @@ export function useTaskApi() {
     listTasks,
     getTask,
     createTask,
+    getTaskDependencies,
+    updateTaskDependencies,
     deleteTask,
     generatePlan,
     stopTask,

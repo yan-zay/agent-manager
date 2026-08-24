@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import CreateTaskDialog from './CreateTaskDialog.vue'
+import TaskDependencySelector from './TaskDependencySelector.vue'
 
 const apiMocks = vi.hoisted(() => ({
   getBranches: vi.fn(),
@@ -106,13 +107,27 @@ const CheckboxStub = defineComponent({
   }
 })
 
-function mountDialog() {
+function mountDialog(options: { withDependencies?: boolean } = {}) {
   return mount(CreateTaskDialog, {
     props: {
       modelValue: true,
       projects: [
-        { name: 'demo', path: 'D:/projects/demo', isGitRepo: true, currentBranch: 'main' }
-      ]
+        {
+          name: 'demo',
+          path: 'D:/projects/demo',
+          isGitRepo: true,
+          currentBranch: 'main'
+        }
+      ],
+      dependencyCandidates: options.withDependencies
+        ? [
+            {
+              id: '9223372036854775807',
+              name: '上游 BIGINT 任务',
+              status: 'completed'
+            }
+          ]
+        : []
     },
     global: {
       stubs: {
@@ -133,12 +148,14 @@ function mountDialog() {
         'el-switch': SwitchStub,
         'el-checkbox': CheckboxStub,
         'el-alert': {
-          template: '<div class="alert-stub">{{ title }} {{ description }}</div>',
+          template:
+            '<div class="alert-stub">{{ title }} {{ description }}</div>',
           props: ['title', 'description']
         },
         'el-tag': { template: '<span><slot /></span>' },
         'el-button': {
-          template: '<button type="button" @click="$emit(\'click\')"><slot /></button>',
+          template:
+            '<button type="button" @click="$emit(\'click\')"><slot /></button>',
           emits: ['click']
         }
       }
@@ -149,7 +166,11 @@ function mountDialog() {
 describe('CreateTaskDialog unattended execution', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    apiMocks.getBranches.mockResolvedValue({ current: 'main', local: ['main'], remote: [] })
+    apiMocks.getBranches.mockResolvedValue({
+      current: 'main',
+      local: ['main'],
+      remote: []
+    })
     apiMocks.listTaskTemplates.mockResolvedValue([])
     apiMocks.assessTaskRisk.mockResolvedValue({
       policyVersion: 1,
@@ -196,11 +217,15 @@ describe('CreateTaskDialog unattended execution', () => {
     expect(wrapper.text()).toContain('不会自动 commit、push、merge')
     expect(apiMocks.getResourceSettings).toHaveBeenCalledTimes(1)
 
-    const createButton = wrapper.findAll('button').find(button => button.text() === '创建')
+    const createButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === '创建')
     if (!createButton) throw new Error('Create button not found')
     await createButton.trigger('click')
     expect(wrapper.emitted('create')).toBeUndefined()
-    expect(messageMocks.warning).toHaveBeenCalledWith('请先确认无人值守执行的高风险提示')
+    expect(messageMocks.warning).toHaveBeenCalledWith(
+      '请先确认无人值守执行的高风险提示'
+    )
 
     await wrapper.find('.unattended-risk-confirmation').trigger('click')
     await createButton.trigger('click')
@@ -226,13 +251,17 @@ describe('CreateTaskDialog unattended execution', () => {
 
     const waiverToggle = wrapper
       .findAll('.checkbox-stub')
-      .find(button => button.text().includes('申请显式 waiver'))
+      .find((button) => button.text().includes('申请显式 waiver'))
     if (!waiverToggle) throw new Error('Verification waiver toggle not found')
     await waiverToggle.trigger('click')
     const updatedInputs = wrapper.findAll('.input-stub')
-    await updatedInputs[4].setValue('该任务仅修改规范文档，由人工逐页核对内容。')
+    await updatedInputs[4].setValue(
+      '该任务仅修改规范文档，由人工逐页核对内容。'
+    )
 
-    const createButton = wrapper.findAll('button').find(button => button.text() === '创建')
+    const createButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === '创建')
     if (!createButton) throw new Error('Create button not found')
     await createButton.trigger('click')
 
@@ -242,6 +271,59 @@ describe('CreateTaskDialog unattended execution', () => {
         reason: '该任务仅修改规范文档，由人工逐页核对内容。',
         expiresAt: expect.any(String)
       }
+    })
+  })
+
+  it('invalidates an acknowledged assessment when a risk-bearing input changes', async () => {
+    const wrapper = mountDialog()
+    const inputs = wrapper.findAll('.input-stub')
+    await inputs[0].setValue('风险输入漂移任务')
+    await inputs[1].setValue('实现受控范围内的需求')
+    await wrapper.findAll('.select-stub')[1].setValue('D:/projects/demo')
+    await wrapper.find('.switch-stub').trigger('click')
+    await flushPromises()
+
+    const confirmation = wrapper.find('.unattended-risk-confirmation')
+    expect(confirmation.attributes('disabled')).toBeUndefined()
+    await confirmation.trigger('click')
+
+    await wrapper.findAll('.input-stub')[2].setValue('src/**')
+    await flushPromises()
+    expect(
+      wrapper.find('.unattended-risk-confirmation').attributes('disabled')
+    ).toBeDefined()
+
+    const createButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === '创建')
+    if (!createButton) throw new Error('Create button not found')
+    await createButton.trigger('click')
+    expect(wrapper.emitted('create')).toBeUndefined()
+    expect(messageMocks.warning).toHaveBeenCalledWith(
+      '请先确认无人值守执行的高风险提示'
+    )
+
+    wrapper.unmount()
+  })
+
+  it('mounts the dependency selector and emits exact dependency IDs in the create payload', async () => {
+    const wrapper = mountDialog({ withDependencies: true })
+    const selector = wrapper.findComponent(TaskDependencySelector)
+    expect(selector.exists()).toBe(true)
+    await selector.vm.$emit('update:modelValue', ['9223372036854775807'])
+
+    const inputs = wrapper.findAll('.input-stub')
+    await inputs[0].setValue('复合任务')
+    await inputs[1].setValue('等待上游完成后执行')
+
+    const createButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === '创建')
+    if (!createButton) throw new Error('Create button not found')
+    await createButton.trigger('click')
+
+    expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({
+      dependencyTaskIds: ['9223372036854775807']
     })
   })
 })
