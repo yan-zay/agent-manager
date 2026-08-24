@@ -82,6 +82,13 @@ import {
   logRuntimeError,
   logRuntimeWarning
 } from '../services/observability/runtime-log.js'
+import {
+  MAX_TASK_DEPENDENCIES,
+  TaskDependencyConflictError,
+  replaceTaskDependencies
+} from '../services/task-dependency-service.js'
+import { getProviderSelectionContractError } from '../services/agent/provider-registry.js'
+import { isCanonicalPositiveBigIntId } from '../utils/positive-bigint-id.js'
 
 const router = Router()
 
@@ -91,9 +98,7 @@ const router = Router()
 
 /** 验证任务 ID 格式（BIGINT） */
 export function isValidTaskId(id: string): boolean {
-  if (!/^\d{1,19}$/.test(id)) return false
-  const value = BigInt(id)
-  return value > 0n && value <= 9223372036854775807n
+  return isCanonicalPositiveBigIntId(id)
 }
 
 /** 验证状态值是否合法 */
@@ -110,6 +115,32 @@ export const VALID_STATUSES: TaskStatus[] = [
 ]
 export function isValidStatus(status: string): status is TaskStatus {
   return VALID_STATUSES.includes(status as TaskStatus)
+}
+
+export const VALID_TASK_LIST_ORDERS = ['updated', 'dependency-readiness'] as const
+export type TaskListOrder = (typeof VALID_TASK_LIST_ORDERS)[number]
+
+export function isValidTaskListOrder(value: unknown): value is TaskListOrder {
+  return (
+    typeof value === 'string' &&
+    (VALID_TASK_LIST_ORDERS as readonly string[]).includes(value)
+  )
+}
+
+export function getTaskDependencyIdsValidationError(
+  value: unknown,
+  taskId?: string
+): string | null {
+  if (!Array.isArray(value)) return 'dependencyTaskIds must be an array'
+  if (value.length > MAX_TASK_DEPENDENCIES) {
+    return `dependencyTaskIds may contain at most ${MAX_TASK_DEPENDENCIES} task IDs`
+  }
+  if (!value.every(item => typeof item === 'string' && isValidTaskId(item))) {
+    return 'dependencyTaskIds must contain only positive BIGINT-compatible string IDs'
+  }
+  if (new Set(value).size !== value.length) return 'dependencyTaskIds must not contain duplicates'
+  if (taskId && value.includes(taskId)) return 'A task cannot depend on itself'
+  return null
 }
 
 export const VALID_RETRY_MODES = ['current', 'rollback', 'clean'] as const
@@ -157,6 +188,7 @@ interface CreateTaskBody {
   templateId?: string
   formStartedAt?: string
   workspaceMode?: 'strict_branch' | 'worktree'
+  dependencyTaskIds?: string[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -176,6 +208,7 @@ interface ImportedTaskData {
   branch?: string
   pathPolicy?: TaskPathPolicy
   verificationWaiver?: { reason: string; expiresAt: string }
+  dependencyTaskIds?: string[]
 }
 
 const EMPTY_PATH_POLICY: TaskPathPolicy = { allow: [], deny: [] }
@@ -307,6 +340,10 @@ export function validateCreateTaskBody(value: unknown): string | null {
   }
   const pathPolicyError = getTaskPathPolicyValidationError(value.pathPolicy)
   if (pathPolicyError) return pathPolicyError
+  if (value.dependencyTaskIds !== undefined) {
+    const dependencyError = getTaskDependencyIdsValidationError(value.dependencyTaskIds)
+    if (dependencyError) return dependencyError
+  }
   if (value.verificationWaiver !== undefined) {
     if (!isRecord(value.verificationWaiver)) return 'verificationWaiver must be an object'
     const reason = value.verificationWaiver.reason
@@ -366,6 +403,7 @@ export function normalizeImportedTaskData(value: ImportedTaskData): ImportedTask
   const taskData = { ...value }
   delete taskData.directExecutionRiskAccepted
   delete taskData.verificationWaiver
+  delete taskData.dependencyTaskIds
   return { ...taskData, autoExecute: false }
 }
 
@@ -455,12 +493,14 @@ router.get('/', async (req: Request, res: Response) => {
     const status = getQueryString(req.query.status)
     const projectPath = getQueryString(req.query.projectPath)
     const search = getQueryString(req.query.search)
+    const orderBy = getQueryString(req.query.orderBy) || 'updated'
     if (
       (req.query.status !== undefined && status === undefined) ||
       (req.query.projectPath !== undefined && projectPath === undefined) ||
-      (req.query.search !== undefined && search === undefined)
+      (req.query.search !== undefined && search === undefined) ||
+      (req.query.orderBy !== undefined && getQueryString(req.query.orderBy) === undefined)
     ) {
-      res.status(400).json(error('status, projectPath, and search must be strings'))
+      res.status(400).json(error('status, projectPath, search, and orderBy must be strings'))
       return
     }
     const page = Math.max(1, parseInt(req.query.page as string) || 1)
@@ -480,6 +520,12 @@ router.get('/', async (req: Request, res: Response) => {
       res.status(400).json(error('search must be at most 200 characters'))
       return
     }
+    if (!isValidTaskListOrder(orderBy)) {
+      res
+        .status(400)
+        .json(error(`Invalid orderBy. Must be one of: ${VALID_TASK_LIST_ORDERS.join(', ')}`))
+      return
+    }
 
     if (summary) {
       // 摘要模式：分页返回，不包含完整消息
@@ -488,7 +534,8 @@ router.get('/', async (req: Request, res: Response) => {
         projectPath,
         search,
         page,
-        limit
+        limit,
+        orderBy
       })
       res.json(success(result))
     } else {
@@ -519,9 +566,66 @@ router.get('/:id', async (req: Request, res: Response) => {
       res.status(404).json(error('Task not found'))
       return
     }
-    res.json(success(task))
+    const dependencyState = await sessionManager.getTaskDependencyState(taskId)
+    res.json(success({ ...task, dependencyState }))
   } catch (err: unknown) {
     res.status(500).json(error(getSafeErrorMessage(err, 'Failed to fetch task')))
+  }
+})
+
+/** Read the full, cross-project dependency projection for one composite task. */
+router.get('/:id/dependencies', async (req: Request, res: Response) => {
+  try {
+    const taskId = req.params.id as string
+    if (!isValidTaskId(taskId)) {
+      res.status(400).json(error('Invalid task ID format'))
+      return
+    }
+    const task = await sessionManager.getTask(taskId)
+    if (!task) {
+      res.status(404).json(error('Task not found'))
+      return
+    }
+    res.json(success(await sessionManager.getTaskDependencyState(taskId)))
+  } catch (err: unknown) {
+    res.status(500).json(error(getSafeErrorMessage(err, 'Failed to fetch task dependencies')))
+  }
+})
+
+/** Atomically replace dependency edges; omission/implicit inheritance is intentionally forbidden. */
+router.put('/:id/dependencies', async (req: Request, res: Response) => {
+  try {
+    const taskId = req.params.id as string
+    if (!isValidTaskId(taskId)) {
+      res.status(400).json(error('Invalid task ID format'))
+      return
+    }
+    const dependencyTaskIds = isRecord(req.body) ? req.body.dependencyTaskIds : undefined
+    const validationError = getTaskDependencyIdsValidationError(dependencyTaskIds, taskId)
+    if (validationError) {
+      res.status(400).json(error(validationError))
+      return
+    }
+    const task = await sessionManager.getTask(taskId)
+    if (!task) {
+      res.status(404).json(error('Task not found'))
+      return
+    }
+    const state = await replaceTaskDependencies({
+      taskId,
+      dependencyTaskIds: dependencyTaskIds as string[],
+      actorLabel: 'local-user',
+      requestId: getRequestId(res)
+    })
+    res.json(success(state))
+  } catch (err: unknown) {
+    if (err instanceof TaskDependencyConflictError) {
+      res.status(err.statusCode).json(error(err.message))
+      return
+    }
+    res
+      .status(getErrorStatus(err))
+      .json(error(getSafeErrorMessage(err, 'Failed to update task dependencies')))
   }
 })
 
@@ -552,7 +656,8 @@ router.post('/', async (req: Request, res: Response) => {
       riskContext,
       templateId,
       formStartedAt,
-      workspaceMode
+      workspaceMode,
+      dependencyTaskIds
     } = req.body as CreateTaskBody
 
     const normalizedProjectPath = projectPath?.trim() || undefined
@@ -661,6 +766,7 @@ router.post('/', async (req: Request, res: Response) => {
         source: 'api',
         riskDecision,
         templateId,
+        ...(dependencyTaskIds !== undefined ? { dependencyTaskIds } : {}),
         creationDurationMs:
           formStartMs === undefined ? undefined : Math.max(0, Date.now() - formStartMs)
       }
@@ -927,6 +1033,20 @@ router.post('/:id/plan', async (req: Request, res: Response) => {
       return
     }
 
+    const dependencyState = await sessionManager.getTaskDependencyState(taskId)
+    if (!dependencyState.ready) {
+      res
+        .status(409)
+        .json(
+          error(
+            `Task dependencies are incomplete: ${dependencyState.blockedBy
+              .map(dependency => `${dependency.taskId} (${dependency.status})`)
+              .join(', ')}`
+          )
+        )
+      return
+    }
+
     if (orchestrator.isTaskActive(taskId)) {
       res.status(409).json(error('Task already has an active run'))
       return
@@ -1180,6 +1300,20 @@ router.post('/:id/execute', async (req: Request, res: Response) => {
 
     if (task.status === 'failed' && !task.finalPlan) {
       res.status(409).json(error('Task failed during planning; retry plan generation first'))
+      return
+    }
+
+    const dependencyState = await sessionManager.getTaskDependencyState(taskId)
+    if (!dependencyState.ready) {
+      res
+        .status(409)
+        .json(
+          error(
+            `Task dependencies are incomplete: ${dependencyState.blockedBy
+              .map(dependency => `${dependency.taskId} (${dependency.status})`)
+              .join(', ')}`
+          )
+        )
       return
     }
 
@@ -1881,7 +2015,6 @@ router.put('/:id/agent-config', async (req: Request, res: Response) => {
     }
 
     const validRoles = ['A', 'B', 'C']
-    const validProviders = ['claude-code', 'codex', 'codewhale']
     const validReasoningEfforts = [
       'none',
       'minimal',
@@ -1912,9 +2045,18 @@ router.put('/:id/agent-config', async (req: Request, res: Response) => {
         return
       }
       seenRoles.add(c.role)
-      if (c.provider !== undefined && !validProviders.includes(c.provider)) {
-        res.status(400).json(error(`Invalid provider: ${c.provider}`))
-        return
+      if (c.provider !== undefined) {
+        const providerContractError = getProviderSelectionContractError({
+          providerId: c.provider,
+          role: c.role as 'A' | 'B' | 'C',
+          model: c.model,
+          reasoningEffort: c.reasoningEffort,
+          serviceTier: c.serviceTier
+        })
+        if (providerContractError) {
+          res.status(400).json(error(`Invalid provider: ${c.provider}. ${providerContractError}`))
+          return
+        }
       }
       if (c.inheritGlobal !== undefined && typeof c.inheritGlobal !== 'boolean') {
         res.status(400).json(error('inheritGlobal must be boolean'))

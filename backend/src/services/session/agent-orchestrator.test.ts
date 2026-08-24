@@ -2,7 +2,13 @@ import { describe, it, mock } from 'node:test'
 import { EventEmitter } from 'node:events'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -11,7 +17,10 @@ import {
   hydrateClaudePlanOutput,
   shouldStartDevelopmentAfterPlan
 } from './agent-orchestrator.js'
-import { mergeTaskAgentConfigs, type SessionManager } from './session-manager.js'
+import {
+  mergeTaskAgentConfigs,
+  type SessionManager
+} from './session-manager.js'
 import type { AgentAdapter } from '../../types/agent.js'
 import type {
   CodeIssue,
@@ -43,7 +52,10 @@ class TestableOrchestrator extends AgentOrchestrator {
     this['stopTasks'].add(taskId)
   }
 
-  public testFinishIfStopped(taskId: string, event: 'plan:stopped' | 'execution:stopped') {
+  public testFinishIfStopped(
+    taskId: string,
+    event: 'plan:stopped' | 'execution:stopped'
+  ) {
     return this['finishIfStopped'](taskId, event)
   }
 
@@ -55,7 +67,11 @@ class TestableOrchestrator extends AgentOrchestrator {
     return this['getTaskSignal'](taskId)
   }
 
-  public testClaim(taskId: string, type: 'plan' | 'execute', projectPath?: string) {
+  public testClaim(
+    taskId: string,
+    type: 'plan' | 'execute',
+    projectPath?: string
+  ) {
     this['claimActiveRun'](taskId, type, projectPath)
   }
 
@@ -63,18 +79,27 @@ class TestableOrchestrator extends AgentOrchestrator {
     this['releaseActiveRun'](taskId)
   }
 
-  public testExtractEvidence(content: string, workingDirectory: string, baseCommit: string) {
+  public testExtractEvidence(
+    content: string,
+    workingDirectory: string,
+    baseCommit: string
+  ) {
     return this['extractEvidence'](content, workingDirectory, baseCommit, '1')
   }
 
-  public testExecuteVerification(projectPath: string, command: string) {
+  public testExecuteVerification(
+    projectPath: string,
+    command: string,
+    envAllowlist: readonly string[] = []
+  ) {
     return this['executeVerificationCommand'](
       projectPath,
       'verification-test',
       command,
       command,
       true,
-      10000
+      60000,
+      envAllowlist
     )
   }
 
@@ -84,7 +109,14 @@ class TestableOrchestrator extends AgentOrchestrator {
     command: string,
     timeout: number
   ) {
-    return this['executeVerificationCommand'](projectPath, taskId, command, command, true, timeout)
+    return this['executeVerificationCommand'](
+      projectPath,
+      taskId,
+      command,
+      command,
+      true,
+      timeout
+    )
   }
 
   public testPauseForHumanReview(
@@ -122,8 +154,14 @@ class TestableOrchestrator extends AgentOrchestrator {
     return this['canPlanReviewConverge'](reviews)
   }
 
-  public testIsInitialDevelopmentIteration(iteration: number, continuingExistingWork: boolean) {
-    return this['isInitialDevelopmentIteration'](iteration, continuingExistingWork)
+  public testIsInitialDevelopmentIteration(
+    iteration: number,
+    continuingExistingWork: boolean
+  ) {
+    return this['isInitialDevelopmentIteration'](
+      iteration,
+      continuingExistingWork
+    )
   }
 
   public testIsContinuingExistingWork(
@@ -131,7 +169,11 @@ class TestableOrchestrator extends AgentOrchestrator {
     executionVersionCount: number,
     hasBaseCommit = false
   ) {
-    return this['isContinuingExistingWork'](retryMode, executionVersionCount, hasBaseCommit)
+    return this['isContinuingExistingWork'](
+      retryMode,
+      executionVersionCount,
+      hasBaseCommit
+    )
   }
 
   public testCompactPromptEvidence(value: string, maxChars: number) {
@@ -168,7 +210,9 @@ class TestableOrchestrator extends AgentOrchestrator {
   }
 
   public testVerifyStableWorkspace(
-    initialEvidence: Awaited<ReturnType<TestableOrchestrator['testExtractEvidence']>>
+    initialEvidence: Awaited<
+      ReturnType<TestableOrchestrator['testExtractEvidence']>
+    >
   ) {
     return this['verifyStableWorkspace'](
       '',
@@ -268,7 +312,11 @@ class TestableOrchestrator extends AgentOrchestrator {
   }
 
   public testSetCodeReviewContextCheck(
-    check: (taskId: string, snapshotId: string | undefined, guidanceId: string | undefined) => Promise<boolean>
+    check: (
+      taskId: string,
+      snapshotId: string | undefined,
+      guidanceId: string | undefined
+    ) => Promise<boolean>
   ) {
     Object.defineProperty(this, 'isCodeReviewContextCurrent', { value: check })
   }
@@ -287,7 +335,11 @@ function createStopStore() {
       if (transitions.length === 0) transitions.push('cancelled')
       return true
     },
-    transitionStatus: async (_taskId: string, _from: string[], status: string) => {
+    transitionStatus: async (
+      _taskId: string,
+      _from: string[],
+      status: string
+    ) => {
       transitions.push(status)
       return true
     }
@@ -375,7 +427,9 @@ describe('AgentOrchestrator', () => {
         orch.testParseCodeReview(
           'C',
           JSON.stringify({
-            issues: [{ severity: 'major', line: '12', description: 'bad line type' }],
+            issues: [
+              { severity: 'major', line: '12', description: 'bad line type' }
+            ],
             suggestions: [],
             overallAssessment: '存在问题'
           })
@@ -404,7 +458,10 @@ describe('AgentOrchestrator', () => {
         description: `distinct issue ${index + 1}`,
         suggestion: `fix ${index + 1}`
       }))
-      const suggestions = Array.from({ length: 101 }, (_, index) => `suggestion ${index + 1}`)
+      const suggestions = Array.from(
+        { length: 101 },
+        (_, index) => `suggestion ${index + 1}`
+      )
       const result = orch.testParseCodeReview(
         'B',
         JSON.stringify({ issues, suggestions, overallAssessment: '完整审查' })
@@ -529,7 +586,10 @@ describe('AgentOrchestrator', () => {
 
     it('requires every enabled reviewer to succeed without issues', () => {
       const orch = new TestableOrchestrator()
-      assert.equal(orch.testCanCodeReviewConverge([clean('B'), clean('C')]), true)
+      assert.equal(
+        orch.testCanCodeReviewConverge([clean('B'), clean('C')]),
+        true
+      )
       assert.equal(
         orch.testCanCodeReviewConverge([
           clean('B'),
@@ -556,15 +616,24 @@ describe('AgentOrchestrator', () => {
 
     it('blocks plan convergence while a reviewer has critical or major issues', () => {
       const orch = new TestableOrchestrator()
-      const review = (role: 'B' | 'C', severity?: 'critical' | 'major' | 'minor' | 'info') => ({
+      const review = (
+        role: 'B' | 'C',
+        severity?: 'critical' | 'major' | 'minor' | 'info'
+      ) => ({
         role,
         issues: severity ? [{ severity, description: 'actionable issue' }] : [],
         suggestions: [],
         overallAssessment: 'reviewed'
       })
 
-      assert.equal(orch.testCanPlanReviewConverge([review('B'), review('C', 'minor')]), true)
-      assert.equal(orch.testCanPlanReviewConverge([review('B'), review('C', 'major')]), false)
+      assert.equal(
+        orch.testCanPlanReviewConverge([review('B'), review('C', 'minor')]),
+        true
+      )
+      assert.equal(
+        orch.testCanPlanReviewConverge([review('B'), review('C', 'major')]),
+        false
+      )
       assert.equal(orch.testCanPlanReviewConverge([]), false)
     })
 
@@ -591,30 +660,36 @@ describe('AgentOrchestrator', () => {
     })
 
     it('propagates the human decision comment above the reviewer suggestion', () => {
-      const prompt = new TestableOrchestrator().testFormatAdoptedIssueForPrompt({
-        severity: 'major',
-        description: '日志依赖异常 message',
-        suggestion: '添加 Javadoc 约束',
-        decision: 'adopted',
-        comment: '不要只加注释；改为固定日志文本'
-      })
+      const prompt = new TestableOrchestrator().testFormatAdoptedIssueForPrompt(
+        {
+          severity: 'major',
+          description: '日志依赖异常 message',
+          suggestion: '添加 Javadoc 约束',
+          decision: 'adopted',
+          comment: '不要只加注释；改为固定日志文本'
+        }
+      )
 
       assert.match(prompt, /审查者原始建议：添加 Javadoc/)
-      assert.match(prompt, /人工裁决（优先执行）：不要只加注释；改为固定日志文本/)
+      assert.match(
+        prompt,
+        /人工裁决（优先执行）：不要只加注释；改为固定日志文本/
+      )
     })
 
     it('labels control-plane verification as explicit authoritative review evidence', () => {
-      const evidence = new TestableOrchestrator().testFormatVerificationEvidence([
-        {
-          name: 'Focused regression tests',
-          passed: true,
-          output: 'Tests run: 65, Failures: 0',
-          duration: 16860,
-          required: true,
-          command: 'mvn -Dtest=FocusedTests test',
-          workspaceSnapshotId: 'sha256:abc123'
-        }
-      ])
+      const evidence =
+        new TestableOrchestrator().testFormatVerificationEvidence([
+          {
+            name: 'Focused regression tests',
+            passed: true,
+            output: 'Tests run: 65, Failures: 0',
+            duration: 16860,
+            required: true,
+            command: 'mvn -Dtest=FocusedTests test',
+            workspaceSnapshotId: 'sha256:abc123'
+          }
+        ])
 
       assert.equal(
         evidence,
@@ -627,7 +702,8 @@ describe('AgentOrchestrator', () => {
     })
 
     it('requires reviewer JSON strings to escape embedded ASCII quotes', () => {
-      const rules = new TestableOrchestrator().testStructuredReviewJsonSafetyRules()
+      const rules =
+        new TestableOrchestrator().testStructuredReviewJsonSafetyRules()
 
       assert.match(rules, /不得输出未转义的 ASCII 双引号/)
       assert.match(rules, /JSON\.parse/)
@@ -642,7 +718,10 @@ describe('AgentOrchestrator', () => {
             role: 'human' as const,
             type: 'action' as const,
             content,
-            metadata: { action: 'execution-guidance', provenance: 'local-control' as const },
+            metadata: {
+              action: 'execution-guidance',
+              provenance: 'local-control' as const
+            },
             timestamp: new Date(index)
           })),
           {
@@ -735,11 +814,15 @@ describe('AgentOrchestrator', () => {
       writeFileSync(outside, '# Outside\n\n' + 'Do not import. '.repeat(20))
 
       try {
-        const hydrated = hydrateClaudePlanOutput(`完整方案写入 \`${plan}\``, planRoot)
+        const hydrated = hydrateClaudePlanOutput(
+          `完整方案写入 \`${plan}\``,
+          planRoot
+        )
         assert.match(hydrated, /从 Claude plan mode 产物导入/)
         assert.match(hydrated, /Detailed step/)
         assert.throws(
-          () => hydrateClaudePlanOutput(`完整方案写入 \`${outside}\``, planRoot),
+          () =>
+            hydrateClaudePlanOutput(`完整方案写入 \`${outside}\``, planRoot),
           /could not be safely imported/
         )
       } finally {
@@ -757,17 +840,24 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
 方案文档更新见 \`README.md\` 和 \`doc/api/time-api.md\`。`
 
       assert.equal(
-        hydrateClaudePlanOutput(selfContained, join(tmpdir(), 'missing-plan-root')),
+        hydrateClaudePlanOutput(
+          selfContained,
+          join(tmpdir(), 'missing-plan-root')
+        ),
         selfContained
       )
       assert.equal(
-        hydrateClaudePlanOutput('方案文档见 `README.md`', join(tmpdir(), 'missing-plan-root')),
+        hydrateClaudePlanOutput(
+          '方案文档见 `README.md`',
+          join(tmpdir(), 'missing-plan-root')
+        ),
         '方案文档见 `README.md`'
       )
     })
 
     it('rejects a revised plan that drops most previously reviewed implementation detail', () => {
-      const detailed = '# Complete plan\n' + 'Implementation detail. '.repeat(500)
+      const detailed =
+        '# Complete plan\n' + 'Implementation detail. '.repeat(500)
       const summaryOnly = '# Complete plan\n' + 'File list only. '.repeat(100)
 
       assert.match(
@@ -778,9 +868,15 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
     })
 
     it('repairs one invalid reviewer format without discarding the completed review', async () => {
-      const messages: Array<{ role: string; type: string; content: string }> = []
+      const messages: Array<{ role: string; type: string; content: string }> =
+        []
       const store = {
-        addMessage: async (_taskId: string, role: string, type: string, content: string) => {
+        addMessage: async (
+          _taskId: string,
+          role: string,
+          type: string,
+          content: string
+        ) => {
           messages.push({ role, type, content })
         },
         updateTokenUsage: async () => undefined
@@ -812,12 +908,19 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
         projectPath: 'D:\\repo'
       } as unknown as TaskSession
 
-      const review = await orch.testRequestReviewFromAgent(session, agent, '# plan', 13)
+      const review = await orch.testRequestReviewFromAgent(
+        session,
+        agent,
+        '# plan',
+        13
+      )
 
       assert.equal(calls, 2)
       assert.equal(review?.issues[0].severity, 'major')
-      assert.ok(messages.some(message => message.content.includes('原始输出')))
-      assert.ok(messages.some(message => message.type === 'review'))
+      assert.ok(
+        messages.some((message) => message.content.includes('原始输出'))
+      )
+      assert.ok(messages.some((message) => message.type === 'review'))
     })
 
     it('retries a failed plan reviewer against the unchanged plan version without calling A', async () => {
@@ -827,14 +930,19 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
         id: 'plan-retry-task',
         requirement: 'test requirement',
         projectPath: 'D:\\repo',
-        planVersions: [{ version: 3, content: plan }],
+        planVersions: [{ version: 3, content: plan }]
       } as TaskSession
       const store = {
         getTask: async () => session,
-        addMessage: async (_taskId: string, _role: string, _type: string, content: string) => {
+        addMessage: async (
+          _taskId: string,
+          _role: string,
+          _type: string,
+          content: string
+        ) => {
           messages.push(content)
         },
-        updateTokenUsage: async () => undefined,
+        updateTokenUsage: async () => undefined
       } as unknown as SessionManager
       const orch = new TestableOrchestrator({}, store)
       let reviewerCalls = 0
@@ -843,20 +951,35 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
         execute: async () => {
           reviewerCalls++
           return reviewerCalls === 1
-            ? { success: false, content: '', error: 'transport reset', duration: 1 }
+            ? {
+                success: false,
+                content: '',
+                error: 'transport reset',
+                duration: 1
+              }
             : {
                 success: true,
-                content: '{"issues":[],"suggestions":[],"overallAssessment":"通过"}',
-                duration: 1,
+                content:
+                  '{"issues":[],"suggestions":[],"overallAssessment":"通过"}',
+                duration: 1
               }
-        },
+        }
       })
 
-      const review = await orch.testRequestPlanReviewFromAgentWithRetry(session, agent, plan, 3)
+      const review = await orch.testRequestPlanReviewFromAgentWithRetry(
+        session,
+        agent,
+        plan,
+        3
+      )
 
       assert.equal(reviewerCalls, 2)
       assert.equal(review?.role, 'B')
-      assert.ok(messages.some(message => message.includes('仅重试该 reviewer，不调用 A')))
+      assert.ok(
+        messages.some((message) =>
+          message.includes('仅重试该 reviewer，不调用 A')
+        )
+      )
     })
 
     it('retries only the failed code reviewer on the same snapshot and reuses verification evidence', async () => {
@@ -881,23 +1004,31 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
                 output: 'pass',
                 duration: 10,
                 required: true,
-                workspaceSnapshotId: snapshotId,
-              },
-            ],
-          },
-        ],
+                workspaceSnapshotId: snapshotId
+              }
+            ]
+          }
+        ]
       } as unknown as TaskSession
       const persistedReviews: Array<Record<string, unknown>> = []
       const messages: string[] = []
       const store = {
         getTask: async () => session,
-        addMessage: async (_taskId: string, _role: string, _type: string, content: string) => {
+        addMessage: async (
+          _taskId: string,
+          _role: string,
+          _type: string,
+          content: string
+        ) => {
           messages.push(content)
         },
-        addCodeReview: async (_taskId: string, review: Record<string, unknown>) => {
+        addCodeReview: async (
+          _taskId: string,
+          review: Record<string, unknown>
+        ) => {
           persistedReviews.push(review)
         },
-        updateTokenUsage: async () => undefined,
+        updateTokenUsage: async () => undefined
       } as unknown as SessionManager
       const orch = new TestableOrchestrator({}, store)
       orch.testSetCodeReviewContextCheck(async () => true)
@@ -911,26 +1042,33 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
           invocationPhase = options?.invocation?.phase
           return {
             success: true,
-            content: '{"issues":[],"suggestions":[],"overallAssessment":"通过"}',
-            duration: 1,
+            content:
+              '{"issues":[],"suggestions":[],"overallAssessment":"通过"}',
+            duration: 1
           }
-        },
+        }
       })
       orch.registerAgent(reviewer)
 
-      const result = await orch.testRetryFailedCodeReviewer('C', session.id, snapshotId)
+      const result = await orch.testRetryFailedCodeReviewer(
+        'C',
+        session.id,
+        snapshotId
+      )
 
       assert.equal(result.status, 'success')
       assert.equal(reviewerCalls, 1)
       assert.equal(invocationPhase, 'code_review_retry')
       assert.equal(persistedReviews.length, 1)
       assert.equal(persistedReviews[0].workspaceSnapshotId, snapshotId)
-      assert.ok(messages.some(message => message.includes('不调用 A、不重跑验证')))
+      assert.ok(
+        messages.some((message) => message.includes('不调用 A、不重跑验证'))
+      )
     })
 
     it('invalidates reviewer-only retry before transport when the snapshot changes', async () => {
       const store = {
-        addMessage: async () => undefined,
+        addMessage: async () => undefined
       } as unknown as SessionManager
       const orch = new TestableOrchestrator({}, store)
       orch.testSetCodeReviewContextCheck(async () => false)
@@ -941,11 +1079,15 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
           execute: async () => {
             reviewerCalls++
             return { success: true, content: '{}', duration: 1 }
-          },
+          }
         })
       )
 
-      const result = await orch.testRetryFailedCodeReviewer('B', 'stale-task', 'sha256:old')
+      const result = await orch.testRetryFailedCodeReviewer(
+        'B',
+        'stale-task',
+        'sha256:old'
+      )
 
       assert.equal(result.status, 'stale')
       assert.equal(reviewerCalls, 0)
@@ -977,7 +1119,12 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
     it('re-evidences and reruns once when verification changes the workspace snapshot', async () => {
       const messages: string[] = []
       const store = {
-        addMessage: async (_taskId: string, _role: string, _type: string, content: string) => {
+        addMessage: async (
+          _taskId: string,
+          _role: string,
+          _type: string,
+          content: string
+        ) => {
           messages.push(content)
         }
       } as unknown as SessionManager
@@ -1008,17 +1155,26 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
         async () => snapshots.shift() || evidence('sha256:unexpected')
       )
 
-      const result = await orch.testVerifyStableWorkspace(evidence('sha256:before'))
+      const result = await orch.testVerifyStableWorkspace(
+        evidence('sha256:before')
+      )
 
       assert.equal(verificationRuns, 2)
       assert.equal(result.evidence.workspaceSnapshotId, 'sha256:after')
       assert.equal(result.verificationResults[0].name, 'run 2')
-      assert.equal(result.verificationResults[0].workspaceSnapshotId, 'sha256:after')
-      assert.ok(messages.some(message => message.includes('重新取证并重跑一次验证')))
+      assert.equal(
+        result.verificationResults[0].workspaceSnapshotId,
+        'sha256:after'
+      )
+      assert.ok(
+        messages.some((message) => message.includes('重新取证并重跑一次验证'))
+      )
     })
 
     it('blocks when a second verification run mutates the workspace again', async () => {
-      const store = { addMessage: async () => undefined } as unknown as SessionManager
+      const store = {
+        addMessage: async () => undefined
+      } as unknown as SessionManager
       const orch = new TestableOrchestrator({}, store)
       const evidence = (workspaceSnapshotId: string) => ({
         diff: '',
@@ -1030,7 +1186,10 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
         failureLog: '',
         workspaceSnapshotId
       })
-      const snapshots = [evidence('sha256:after-first'), evidence('sha256:after-second')]
+      const snapshots = [
+        evidence('sha256:after-first'),
+        evidence('sha256:after-second')
+      ]
       let verificationRuns = 0
       orch.testSetVerificationHooks(
         async () => {
@@ -1040,13 +1199,21 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
         async () => snapshots.shift() || evidence('sha256:unexpected')
       )
 
-      const result = await orch.testVerifyStableWorkspace(evidence('sha256:before'))
+      const result = await orch.testVerifyStableWorkspace(
+        evidence('sha256:before')
+      )
 
       assert.equal(verificationRuns, 2)
-      assert.equal(result.verificationResults[0].name, 'verification workspace mutation')
+      assert.equal(
+        result.verificationResults[0].name,
+        'verification workspace mutation'
+      )
       assert.equal(result.verificationResults[0].passed, false)
       assert.equal(result.verificationResults[0].required, true)
-      assert.equal(result.verificationResults[0].workspaceSnapshotId, 'sha256:after-second')
+      assert.equal(
+        result.verificationResults[0].workspaceSnapshotId,
+        'sha256:after-second'
+      )
     })
 
     it('parses argv without a shell and rejects shell operators', () => {
@@ -1055,7 +1222,10 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
         executable: 'npm',
         args: ['run', 'test unit']
       })
-      assert.throws(() => parseArgvCommand('npm test && echo unsafe'), /not allowed/)
+      assert.throws(
+        () => parseArgvCommand('npm test && echo unsafe'),
+        /not allowed/
+      )
       assert.throws(() => parseArgvCommand('npm "test'), /Unclosed quote/)
       assert.equal(orch.testIsStopped('verification-test'), false)
     })
@@ -1069,8 +1239,86 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
       assert.match(result.output, /^\d+\.\d+/)
     })
 
+    it('never delegates manager/provider secrets and requires an explicit safe env allowlist', async () => {
+      const directory = mkdtempSync(
+        join(tmpdir(), 'verification-environment-policy-')
+      )
+      const script = join(directory, 'inspect-environment.cjs')
+      writeFileSync(
+        script,
+        `console.log(JSON.stringify({
+          safe: process.env.BUILD_MODE === 'offline',
+          openai: 'OPENAI_API_KEY' in process.env,
+          anthropic: 'ANTHROPIC_API_KEY' in process.env,
+          control: 'AI_FACTORY_CONTROL_TOKEN' in process.env,
+          mysql: 'AI_FACTORY_MYSQL_PASSWORD' in process.env,
+          canary: 'AI_FACTORY_ENV_CANARY' in process.env,
+          path: Boolean(process.env.PATH || process.env.Path),
+          temp: Boolean(process.env.TEMP || process.env.TMP || process.env.TMPDIR)
+        }))\n`
+      )
+      const values = {
+        BUILD_MODE: 'offline',
+        OPENAI_API_KEY: 'redacted-openai-value',
+        ANTHROPIC_API_KEY: 'redacted-anthropic-value',
+        AI_FACTORY_CONTROL_TOKEN: 'redacted-control-value',
+        AI_FACTORY_MYSQL_PASSWORD: 'redacted-database-value',
+        AI_FACTORY_ENV_CANARY: 'must-not-cross-process-boundary'
+      }
+      const previous = new Map<string, string | undefined>()
+      for (const [name, value] of Object.entries(values)) {
+        previous.set(name, process.env[name])
+        process.env[name] = value
+      }
+      try {
+        const command = `"${process.execPath}" "${script}"`
+        const withoutAllowlist =
+          await new TestableOrchestrator().testExecuteVerification(
+            directory,
+            command
+          )
+        assert.equal(withoutAllowlist.passed, true, withoutAllowlist.output)
+        assert.deepEqual(JSON.parse(withoutAllowlist.output), {
+          safe: false,
+          openai: false,
+          anthropic: false,
+          control: false,
+          mysql: false,
+          canary: false,
+          path: true,
+          temp: true
+        })
+
+        const explicitlyAllowed =
+          await new TestableOrchestrator().testExecuteVerification(
+            directory,
+            command,
+            ['BUILD_MODE']
+          )
+        assert.equal(explicitlyAllowed.passed, true, explicitlyAllowed.output)
+        assert.deepEqual(JSON.parse(explicitlyAllowed.output), {
+          safe: true,
+          openai: false,
+          anthropic: false,
+          control: false,
+          mysql: false,
+          canary: false,
+          path: true,
+          temp: true
+        })
+      } finally {
+        for (const [name, value] of previous) {
+          if (value === undefined) delete process.env[name]
+          else process.env[name] = value
+        }
+        rmSync(directory, { recursive: true, force: true })
+      }
+    })
+
     it('cancels a verification process tree when the task is stopped', async () => {
-      const directory = mkdtempSync(join(tmpdir(), 'verification-process-tree-'))
+      const directory = mkdtempSync(
+        join(tmpdir(), 'verification-process-tree-')
+      )
       const script = join(directory, 'parent.cjs')
       const marker = join(directory, 'grandchild-finished.txt')
       const childCode = `setTimeout(() => require('fs').writeFileSync(${JSON.stringify(marker)}, 'alive'), 1000)`
@@ -1089,12 +1337,12 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
           command,
           10000
         )
-        await new Promise(resolve => setTimeout(resolve, 300))
+        await new Promise((resolve) => setTimeout(resolve, 300))
         await orch.stopTask('verification-tree-task')
         const result = await execution
         assert.equal(result.passed, false)
         assert.match(result.output, /stopped|cancelled/i)
-        await new Promise(resolve => setTimeout(resolve, 1300))
+        await new Promise((resolve) => setTimeout(resolve, 1300))
         assert.equal(existsSync(marker), false)
       } finally {
         rmSync(directory, { recursive: true, force: true })
@@ -1103,6 +1351,12 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
 
     it('captures committed changes since base and untracked files', async () => {
       const project = mkdtempSync(join(tmpdir(), 'agent-manager-evidence-'))
+      const artifactRoot = mkdtempSync(
+        join(tmpdir(), 'agent-manager-evidence-artifacts-')
+      )
+      const previousArtifactRoot =
+        process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
+      process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = artifactRoot
       try {
         execFileSync('git', ['init'], { cwd: project, stdio: 'ignore' })
         execFileSync('git', ['config', 'user.email', 'test@example.com'], {
@@ -1128,30 +1382,62 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
         })
         writeFileSync(join(project, 'untracked.txt'), 'new evidence\n')
 
-        const evidence = await new TestableOrchestrator().testExtractEvidence('', project, base)
-        assert.match(evidence.changedFiles, /M\s+tracked\.txt/)
+        const evidence = await new TestableOrchestrator().testExtractEvidence(
+          '',
+          project,
+          base
+        )
+        assert.match(
+          evidence.changedFiles,
+          /M\s+tracked\.txt/,
+          evidence.failureLog || 'tracked changes were not captured'
+        )
         assert.match(evidence.changedFiles, /A\s+untracked\.txt/)
         assert.match(evidence.diff, /committed change/)
         assert.match(evidence.diff, /new evidence/)
         assert.deepEqual(evidence.untrackedFiles, ['untracked.txt'])
-        assert.deepEqual(evidence.changedPaths, ['tracked.txt', 'untracked.txt'])
+        assert.deepEqual(evidence.changedPaths, [
+          'tracked.txt',
+          'untracked.txt'
+        ])
         assert.match(
           evidence.workspaceSnapshotId || '',
           /^sha256:[a-f0-9]{64}$/,
           evidence.failureLog || 'workspace snapshot ID was not generated'
         )
 
-        const sameEvidence = await new TestableOrchestrator().testExtractEvidence('', project, base)
-        assert.equal(sameEvidence.workspaceSnapshotId, evidence.workspaceSnapshotId)
-        writeFileSync(join(project, 'untracked.txt'), 'changed after verification\n')
-        const changedEvidence = await new TestableOrchestrator().testExtractEvidence(
-          '',
-          project,
-          base
+        const sameEvidence =
+          await new TestableOrchestrator().testExtractEvidence(
+            '',
+            project,
+            base
+          )
+        assert.equal(
+          sameEvidence.workspaceSnapshotId,
+          evidence.workspaceSnapshotId
         )
-        assert.notEqual(changedEvidence.workspaceSnapshotId, evidence.workspaceSnapshotId)
+        writeFileSync(
+          join(project, 'untracked.txt'),
+          'changed after verification\n'
+        )
+        const changedEvidence =
+          await new TestableOrchestrator().testExtractEvidence(
+            '',
+            project,
+            base
+          )
+        assert.notEqual(
+          changedEvidence.workspaceSnapshotId,
+          evidence.workspaceSnapshotId
+        )
       } finally {
+        if (previousArtifactRoot === undefined) {
+          delete process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
+        } else {
+          process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = previousArtifactRoot
+        }
         rmSync(project, { recursive: true, force: true })
+        rmSync(artifactRoot, { recursive: true, force: true })
       }
     })
   })
@@ -1170,12 +1456,44 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
       assert.equal(orch.getAgent('X'), undefined)
     })
 
+    it('fails forged and drifted runs before task, Git, or Agent access', async () => {
+      for (const gateError of [
+        'run is not owned by this SessionManager',
+        'task dependencies changed or drifted after atomic run admission',
+        'evidence references changed or drifted after atomic run admission'
+      ]) {
+        const calls: string[] = []
+        const store = {
+          assertAdmittedExecutionRun: async (taskId: string, runId: string) => {
+            calls.push(`assert:${taskId}:${runId}`)
+            throw new Error(gateError)
+          },
+          getTask: async () => {
+            calls.push('get-task')
+            return null
+          }
+        } as unknown as SessionManager
+        const orch = new AgentOrchestrator({}, store)
+        orch.reserveDevelopmentRun('13')
+
+        await assert.rejects(
+          orch.runReservedDevelopmentLoop('13', undefined, '7'),
+          new RegExp(gateError.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        )
+        assert.deepEqual(calls, ['assert:13:7'])
+        assert.equal(orch.isTaskActive('13'), false)
+      }
+    })
+
     it('serializes global settings updates with run admission', () => {
       const orch = new AgentOrchestrator()
       const release = orch.tryAcquireGlobalConfigurationUpdate()
       assert.ok(release)
       assert.equal(orch.tryAcquireGlobalConfigurationUpdate(), undefined)
-      assert.throws(() => orch.reserveDevelopmentRun('13'), /configuration is being updated/)
+      assert.throws(
+        () => orch.reserveDevelopmentRun('13'),
+        /configuration is being updated/
+      )
 
       release()
       orch.reserveDevelopmentRun('13')
@@ -1192,7 +1510,10 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
       assert.ok(release)
       assert.equal(orch.tryAcquireTaskConfigurationUpdate('13'), undefined)
       assert.equal(orch.tryAcquireGlobalConfigurationUpdate(), undefined)
-      assert.throws(() => orch.reserveDevelopmentRun('13'), /configuration is being updated/)
+      assert.throws(
+        () => orch.reserveDevelopmentRun('13'),
+        /configuration is being updated/
+      )
 
       orch.reserveDevelopmentRun('14')
       orch.releaseRunReservation('14')
@@ -1307,7 +1628,7 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
       orch.registerAgent(
         createMockAgent({
           role: 'A',
-          stopByTaskId: async taskId => {
+          stopByTaskId: async (taskId) => {
             stopped.push(taskId)
           }
         })
@@ -1326,12 +1647,17 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
       assert.equal(signal.aborted, true)
       assert.deepEqual(stopped, ['lease-task'])
       assert.deepEqual(writes, [])
-      assert.equal(await orch.testFinishIfStopped('lease-task', 'execution:stopped'), true)
+      assert.equal(
+        await orch.testFinishIfStopped('lease-task', 'execution:stopped'),
+        true
+      )
       assert.deepEqual(writes, [])
     })
 
     it('kills a verification process tree on lease loss and prevents writes after containment', async () => {
-      const directory = mkdtempSync(join(tmpdir(), 'verification-lease-loss-tree-'))
+      const directory = mkdtempSync(
+        join(tmpdir(), 'verification-lease-loss-tree-')
+      )
       const script = join(directory, 'parent.cjs')
       const marker = join(directory, 'grandchild-finished.txt')
       const childCode = `setTimeout(() => require('fs').writeFileSync(${JSON.stringify(marker)}, 'alive'), 1000)`
@@ -1357,7 +1683,7 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
           `"${process.execPath}" "${script}"`,
           10000
         )
-        await new Promise(resolve => setTimeout(resolve, 300))
+        await new Promise((resolve) => setTimeout(resolve, 300))
         store.emit('run:lease-lost', {
           taskId: 'verification-lease-task',
           runId: 'run-9',
@@ -1367,7 +1693,7 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
         const result = await execution
         assert.equal(result.passed, false)
         assert.match(result.output, /cancelled|aborted/i)
-        await new Promise(resolve => setTimeout(resolve, 1300))
+        await new Promise((resolve) => setTimeout(resolve, 1300))
         assert.equal(existsSync(marker), false)
         assert.deepEqual(writes, [])
       } finally {
@@ -1386,7 +1712,12 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
           calls.push({ type: 'atomic-pause', value: { taskId, runId, result } })
           return true
         },
-        addMessage: async (_taskId: string, _role: string, _type: string, content: string) => {
+        addMessage: async (
+          _taskId: string,
+          _role: string,
+          _type: string,
+          content: string
+        ) => {
           calls.push({ type: 'message', value: content })
         }
       } as unknown as SessionManager
@@ -1419,7 +1750,12 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
     it('records cancellation once at a long-running boundary', async () => {
       const messages: string[] = []
       const store = {
-        addMessage: async (_taskId: string, _role: string, _type: string, content: string) => {
+        addMessage: async (
+          _taskId: string,
+          _role: string,
+          _type: string,
+          content: string
+        ) => {
           messages.push(content)
         }
       } as unknown as SessionManager
@@ -1430,11 +1766,17 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
       })
       orch.testMarkStopped('task-1')
 
-      assert.equal(await orch.testFinishIfStopped('task-1', 'execution:stopped'), true)
+      assert.equal(
+        await orch.testFinishIfStopped('task-1', 'execution:stopped'),
+        true
+      )
       assert.deepEqual(messages, ['任务已被用户停止'])
       assert.equal(orch.testIsStopped('task-1'), false)
       assert.equal(emitted, true)
-      assert.equal(await orch.testFinishIfStopped('task-1', 'execution:stopped'), false)
+      assert.equal(
+        await orch.testFinishIfStopped('task-1', 'execution:stopped'),
+        false
+      )
     })
 
     it('prevents duplicate task runs and same-project execution', () => {
@@ -1442,7 +1784,10 @@ ${'逐文件实现时区转换和错误处理。'.repeat(100)}
       const projectPath = join(tmpdir(), 'agent-manager-active-project')
       orch.testClaim('1', 'execute', projectPath)
 
-      assert.throws(() => orch.testClaim('1', 'plan'), /already has an active run/)
+      assert.throws(
+        () => orch.testClaim('1', 'plan'),
+        /already has an active run/
+      )
       assert.throws(
         () => orch.testClaim('2', 'execute', `${projectPath}/`),
         /Project already has an active task/

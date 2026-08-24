@@ -38,6 +38,7 @@ import { applyIssueDecision, createIssueFingerprint } from '../issue-lifecycle.j
 import {
   appendTaskAuditEvent,
   appendTaskAuditEventWithClient,
+  canonicalJson,
   createTaskAuthorizationWithClient,
   sha256
 } from '../task-audit-service.js'
@@ -70,8 +71,152 @@ import {
   getVerificationProfileProjectPath,
   resolveVerificationProfileWithClient
 } from '../verification-baseline-service.js'
+import {
+  getProviderContractBinding,
+  getProviderDefaultExecutable,
+  getProviderRoleContractError,
+  getProviderSelectionContractError
+} from '../agent/provider-registry.js'
+import type { ProviderContractBinding } from '../agent/provider-contract.js'
+import {
+  assertTaskDependenciesCompletedWithClient,
+  getTaskDependencyAdmissionProjection,
+  getTaskDependencyState,
+  initializeTaskDependenciesWithClient,
+  type TaskDependencyState
+} from '../task-dependency-service.js'
+import {
+  assertTaskEvidenceReferencesValidWithClient,
+  getTaskEvidenceReferenceAdmissionProjection
+} from '../task-evidence-reference-service.js'
+import { isCanonicalPositiveBigIntId } from '../../utils/positive-bigint-id.js'
 
 export type TaskRunStatus = 'running' | 'paused' | 'completed' | 'failed' | 'cancelled'
+
+export interface AdmittedExecutionRunEvidence {
+  taskId: string
+  runType: 'plan' | 'execute'
+  status: string
+  authorizationId: string | null
+  configSnapshot: unknown
+}
+
+function isEvidenceRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+const EVIDENCE_HASH = /^[a-f0-9]{64}$/
+const EVIDENCE_SNAPSHOT_ID = /^sha256:[a-f0-9]{64}$/
+
+/** Pure validation for the context-only evidence projection persisted at run admission. */
+export function getEvidenceReferenceAdmissionProjectionError(value: unknown): string | null {
+  if (!isEvidenceRecord(value)) return 'execute run has no evidence reference gate'
+  if (
+    value.validationPolicy !== 'local-accepted-evidence-v1' ||
+    value.usageScope !== 'context_only'
+  ) {
+    return 'execute run evidence reference policy or scope is invalid'
+  }
+  if (!Number.isSafeInteger(value.referenceCount) || Number(value.referenceCount) < 0) {
+    return 'execute run evidence reference count is invalid'
+  }
+  if (!Array.isArray(value.references) || value.references.length !== value.referenceCount) {
+    return 'execute run evidence reference count is inconsistent'
+  }
+  const upstreamTaskIds = new Set<string>()
+  let previousUpstreamTaskId: string | undefined
+  for (const candidate of value.references) {
+    if (
+      !isEvidenceRecord(candidate) ||
+      !isCanonicalPositiveBigIntId(candidate.upstreamTaskId) ||
+      typeof candidate.bindingSha256 !== 'string' ||
+      !EVIDENCE_HASH.test(candidate.bindingSha256) ||
+      typeof candidate.evidenceRootSha256 !== 'string' ||
+      !EVIDENCE_HASH.test(candidate.evidenceRootSha256) ||
+      typeof candidate.workspaceSnapshotId !== 'string' ||
+      !EVIDENCE_SNAPSHOT_ID.test(candidate.workspaceSnapshotId)
+    ) {
+      return 'execute run evidence reference identity is invalid'
+    }
+    if (
+      upstreamTaskIds.has(candidate.upstreamTaskId) ||
+      (previousUpstreamTaskId !== undefined &&
+        BigInt(previousUpstreamTaskId) >= BigInt(candidate.upstreamTaskId))
+    ) {
+      return 'execute run evidence references are duplicated or not canonically ordered'
+    }
+    upstreamTaskIds.add(candidate.upstreamTaskId)
+    previousUpstreamTaskId = candidate.upstreamTaskId
+  }
+  const authorities = value.inheritedAuthorities
+  const expectedAuthorityKeys = [
+    'executionAuthorization',
+    'humanAcceptance',
+    'reviewerApproval',
+    'verificationWaiver'
+  ]
+  if (
+    !isEvidenceRecord(authorities) ||
+    canonicalJson(Object.keys(authorities).sort()) !== canonicalJson(expectedAuthorityKeys) ||
+    expectedAuthorityKeys.some(key => authorities[key] !== false)
+  ) {
+    return 'execute run evidence references contain inherited authority'
+  }
+  return null
+}
+
+/** Pure shape validation used before an admitted run may reach Git or an Agent process. */
+export function getAdmittedExecutionRunEvidenceError(
+  expectedTaskId: string,
+  evidence: AdmittedExecutionRunEvidence
+): string | null {
+  if (evidence.taskId !== expectedTaskId) return 'run belongs to a different task'
+  if (evidence.runType !== 'execute') return 'run is not an execute run'
+  if (evidence.status !== 'running') return 'execute run is not running'
+  if (!evidence.authorizationId || !isCanonicalPositiveBigIntId(evidence.authorizationId)) {
+    return 'execute run has no valid persisted authorization'
+  }
+  if (!isEvidenceRecord(evidence.configSnapshot)) return 'execute run has no config snapshot'
+  const gate = evidence.configSnapshot.dependencyGate
+  if (!isEvidenceRecord(gate) || gate.admittedReady !== true) {
+    return 'execute run dependency gate was not admitted ready'
+  }
+  const dependencyTaskIds = gate.dependencyTaskIds
+  if (
+    !Array.isArray(dependencyTaskIds) ||
+    !dependencyTaskIds.every(isCanonicalPositiveBigIntId)
+  ) {
+    return 'execute run dependency gate contains invalid task IDs'
+  }
+  if (!Number.isInteger(gate.completedCount) || gate.completedCount !== dependencyTaskIds.length) {
+    return 'execute run dependency gate completion evidence is inconsistent'
+  }
+  const canonicalDependencyTaskIds = [...dependencyTaskIds].sort((left, right) => {
+    const leftId = BigInt(left)
+    const rightId = BigInt(right)
+    return leftId < rightId ? -1 : leftId > rightId ? 1 : 0
+  })
+  if (
+    new Set(dependencyTaskIds).size !== dependencyTaskIds.length ||
+    canonicalJson(canonicalDependencyTaskIds) !== canonicalJson(dependencyTaskIds)
+  ) {
+    return 'execute run dependency gate is duplicated or not canonically ordered'
+  }
+  const evidenceReferenceGate = evidence.configSnapshot.evidenceReferenceGate
+  const evidenceReferenceError = getEvidenceReferenceAdmissionProjectionError(
+    evidenceReferenceGate
+  )
+  if (evidenceReferenceError) return evidenceReferenceError
+  const referencedTaskIds = new Set(
+    (evidenceReferenceGate as { references: Array<{ upstreamTaskId: string }> }).references.map(
+      reference => reference.upstreamTaskId
+    )
+  )
+  if ([...referencedTaskIds].some(taskId => !dependencyTaskIds.includes(taskId))) {
+    return 'execute run evidence reference is not a declared dependency'
+  }
+  return null
+}
 
 /** Raised when a legacy/untrusted unattended task has no persisted human risk consent. */
 export class DirectExecutionConsentRequiredError extends Error {
@@ -150,6 +295,8 @@ export interface TaskCreationContext {
   riskDecision?: RiskPolicyDecision
   templateId?: string
   creationDurationMs?: number
+  /** Explicit dependency set committed atomically with task creation. */
+  dependencyTaskIds?: string[]
 }
 
 export interface HumanAuthorizationContext {
@@ -226,12 +373,11 @@ export function mergeTaskAgentConfigs(
   existingConfigs: TaskAgentConfig[],
   updates: TaskAgentConfigUpdate[]
 ): TaskAgentConfig[] {
-  const validRoles: AgentRole[] = ['A', 'B', 'C']
-  const validProviders: TaskAgentConfig['provider'][] = ['claude-code', 'codex', 'codewhale']
+  const validRoles: Array<'A' | 'B' | 'C'> = ['A', 'B', 'C']
   const merged = existingConfigs.map(config => ({ ...config }))
 
   for (const update of updates) {
-    if (!validRoles.includes(update.role as AgentRole)) {
+    if (!validRoles.includes(update.role as 'A' | 'B' | 'C')) {
       logRuntimeWarning({
         eventType: 'session.invalid_agent_role_skipped',
         attributes: { operation: 'merge_agent_config' }
@@ -239,12 +385,14 @@ export function mergeTaskAgentConfigs(
       continue
     }
 
-    const role = update.role as AgentRole
+    const role = update.role as 'A' | 'B' | 'C'
     const index = merged.findIndex(config => config.role === role)
     const current = index >= 0 ? merged[index] : undefined
-    const provider = validProviders.includes(update.provider as TaskAgentConfig['provider'])
-      ? (update.provider as TaskAgentConfig['provider'])
-      : current?.provider || 'codex'
+    const requestedProvider = typeof update.provider === 'string' ? update.provider : undefined
+    const provider =
+      requestedProvider && !getProviderRoleContractError(requestedProvider, role)
+        ? requestedProvider
+        : current?.provider || 'codex'
     const clearOverrides = update.inheritGlobal === true
 
     const next: TaskAgentConfig = {
@@ -260,6 +408,19 @@ export function mergeTaskAgentConfigs(
       serviceTier: clearOverrides ? undefined : (update.serviceTier ?? current?.serviceTier),
       enabled: update.enabled ?? current?.enabled ?? true,
       inheritGlobal: update.inheritGlobal ?? current?.inheritGlobal ?? true
+    }
+
+    if (next.inheritGlobal === false) {
+      const providerContractError = getProviderSelectionContractError({
+        providerId: next.provider,
+        role,
+        model: next.model,
+        reasoningEffort: next.reasoningEffort,
+        serviceTier: next.serviceTier
+      })
+      if (providerContractError) {
+        throw new Error(`Invalid Agent ${role} provider configuration: ${providerContractError}`)
+      }
     }
 
     if (index >= 0) merged[index] = next
@@ -321,12 +482,6 @@ export interface PersistedGlobalAgentConfig {
   enabled: boolean
 }
 
-const PROVIDER_DEFAULT_CLI: Record<TaskAgentConfig['provider'], string> = {
-  'claude-code': 'claude',
-  codex: 'codex',
-  codewhale: 'codewhale'
-}
-
 function parseGlobalAgentConfig(value: unknown): PersistedGlobalAgentConfig[] {
   let parsed: unknown = value
   if (typeof parsed === 'string') {
@@ -346,7 +501,15 @@ function parseGlobalAgentConfig(value: unknown): PersistedGlobalAgentConfig[] {
       !candidate ||
       typeof candidate.name !== 'string' ||
       !candidate.name ||
-      !['claude-code', 'codex', 'codewhale'].includes(String(candidate.provider)) ||
+      typeof candidate.provider !== 'string' ||
+      getProviderSelectionContractError({
+        providerId: candidate.provider,
+        role,
+        model: typeof candidate.model === 'string' ? candidate.model : undefined,
+        reasoningEffort:
+          typeof candidate.reasoningEffort === 'string' ? candidate.reasoningEffort : undefined,
+        serviceTier: typeof candidate.serviceTier === 'string' ? candidate.serviceTier : undefined
+      }) !== null ||
       typeof candidate.cliPath !== 'string' ||
       !candidate.cliPath ||
       typeof candidate.enabled !== 'boolean'
@@ -383,30 +546,51 @@ export function resolveEffectiveAgentConfig(
   globalConfig: PersistedGlobalAgentConfig[],
   taskConfig: TaskAgentConfig[],
   runType: 'plan' | 'execute'
-): Array<PersistedGlobalAgentConfig & { readOnly: boolean; source: 'global' | 'task' }> {
+): Array<
+  PersistedGlobalAgentConfig & {
+    readOnly: boolean
+    source: 'global' | 'task'
+    providerContract: ProviderContractBinding
+  }
+> {
   return (['A', 'B', 'C'] as const).map(role => {
     const global = globalConfig.find(entry => entry.role === role)
     if (!global) throw new Error(`Global Agent ${role} is missing`)
     const task = taskConfig.find(entry => entry.role === role)
+    const globalProviderContract = getProviderContractBinding(global.provider)
+    if (!globalProviderContract) {
+      throw new Error(`Provider ${global.provider} has no registered contract`)
+    }
     const hasLegacyOverride = Boolean(
       task?.cliPath || task?.model || task?.reasoningEffort || task?.serviceTier ||
       (task?.provider && task.provider !== global.provider)
     )
     if (!task || task.inheritGlobal === true || (task.inheritGlobal !== false && !hasLegacyOverride)) {
-      return { ...global, readOnly: role !== 'A' || runType === 'plan', source: 'global' }
+      return {
+        ...global,
+        readOnly: role !== 'A' || runType === 'plan',
+        source: 'global',
+        providerContract: globalProviderContract
+      }
     }
     const provider = task.provider || global.provider
+    const defaultExecutable = getProviderDefaultExecutable(provider)
+    const cliPath = task.cliPath || defaultExecutable
+    if (!cliPath) throw new Error(`Provider ${provider} has no default executable`)
+    const providerContract = getProviderContractBinding(provider)
+    if (!providerContract) throw new Error(`Provider ${provider} has no registered contract`)
     return {
       role,
       name: task.name || global.name,
       provider,
-      cliPath: task.cliPath || PROVIDER_DEFAULT_CLI[provider],
+      cliPath,
       ...(task.model !== undefined ? { model: task.model } : {}),
       ...(task.reasoningEffort !== undefined ? { reasoningEffort: task.reasoningEffort } : {}),
       ...(task.serviceTier !== undefined ? { serviceTier: task.serviceTier } : {}),
       enabled: task.enabled ?? global.enabled,
       readOnly: role !== 'A' || runType === 'plan',
-      source: 'task'
+      source: 'task',
+      providerContract
     }
   })
 }
@@ -433,6 +617,8 @@ interface TaskSummaryRow {
   review_count: string | number | null
   has_final_plan: string | number | boolean
   active_run_count: string | number | boolean
+  dependency_count: string | number
+  blocked_dependency_count: string | number
 }
 
 function databaseBoolean(value: unknown): boolean {
@@ -597,6 +783,7 @@ export class SessionManager extends EventEmitter {
         ]
       )
       const taskId = String(result.insertId)
+      const dependencyTaskIds = creationContext?.dependencyTaskIds || []
       let riskDecisionId: string | undefined
       if (creationContext?.riskDecision) {
         riskDecisionId = await recordTaskPolicyDecisionWithClient(
@@ -643,7 +830,17 @@ export class SessionManager extends EventEmitter {
               reasons: creationContext.riskDecision.reasons
             }
           : null,
-        templateId: creationContext?.templateId || null
+        templateId: creationContext?.templateId || null,
+        dependencyTaskIds
+      }
+      if (creationContext?.dependencyTaskIds !== undefined) {
+        await initializeTaskDependenciesWithClient(client, {
+          taskId,
+          dependencyTaskIds,
+          actorLabel,
+          actorType: creationSource === 'internal' ? 'system' : 'human',
+          requestId
+        })
       }
       if (autoExecute) {
         await createTaskAuthorizationWithClient(client, {
@@ -828,6 +1025,11 @@ export class SessionManager extends EventEmitter {
     )
   }
 
+  /** Read-only dependency projection used by task detail and admission preflight APIs. */
+  async getTaskDependencyState(taskId: string): Promise<TaskDependencyState> {
+    return getTaskDependencyState(taskId)
+  }
+
   /**
    * 分页获取任务列表（摘要模式，不包含完整消息）
    */
@@ -838,6 +1040,7 @@ export class SessionManager extends EventEmitter {
       search?: string
       page?: number
       limit?: number
+      orderBy?: 'updated' | 'dependency-readiness'
     } = {}
   ): Promise<{
     tasks: Partial<TaskSession>[]
@@ -846,7 +1049,14 @@ export class SessionManager extends EventEmitter {
     limit: number
     totalPages: number
   }> {
-    const { status, projectPath, search, page = 1, limit = 20 } = options
+    const {
+      status,
+      projectPath,
+      search,
+      page = 1,
+      limit = 20,
+      orderBy = 'updated'
+    } = options
     const offset = (page - 1) * limit
 
     // 构建查询条件
@@ -875,6 +1085,15 @@ export class SessionManager extends EventEmitter {
     const total = Number(countResult?.total || 0)
 
     // 查询分页数据（只选择摘要字段，不包含大字段）
+    const orderClause =
+      orderBy === 'dependency-readiness'
+        ? `CASE
+             WHEN status IN ('completed', 'cancelled') THEN 2
+             WHEN blocked_dependency_count = 0 THEN 0
+             ELSE 1
+           END ASC,
+           updated_at ASC, id ASC`
+        : 'updated_at DESC, id DESC'
     const dataSql = `
       SELECT id, name, description, status, auto_execute, ultracode, workflow,
              project_name, project_path, branch, workspace_mode, source_project_path, worktree_path,
@@ -882,10 +1101,18 @@ export class SessionManager extends EventEmitter {
              message_count,
              plan_version_count as plan_count,
              final_plan IS NOT NULL as has_final_plan,
-             code_review_count as review_count
+             code_review_count as review_count,
+             (SELECT COUNT(*) FROM task_dependencies dependency_edge
+               WHERE dependency_edge.task_id = tasks.id) as dependency_count,
+             (SELECT COUNT(*)
+                FROM task_dependencies dependency_edge
+                INNER JOIN tasks upstream_task
+                  ON upstream_task.id = dependency_edge.depends_on_task_id
+               WHERE dependency_edge.task_id = tasks.id
+                 AND upstream_task.status <> 'completed') as blocked_dependency_count
              , EXISTS(SELECT 1 FROM task_runs tr WHERE tr.task_id = tasks.id AND tr.status = 'running') as active_run_count
       FROM tasks ${whereClause}
-      ORDER BY updated_at DESC
+      ORDER BY ${orderClause}
       LIMIT ? OFFSET ?
     `
 
@@ -928,7 +1155,14 @@ export class SessionManager extends EventEmitter {
         messageCount: Number(row.message_count || 0),
         planCount: Number(row.plan_count || 0),
         reviewCount: Number(row.review_count || 0),
-        hasFinalPlan: databaseBoolean(row.has_final_plan)
+        hasFinalPlan: databaseBoolean(row.has_final_plan),
+        dependencyCount: Number(row.dependency_count || 0),
+        blockedDependencyCount: Number(row.blocked_dependency_count || 0),
+        dependencyReady: Number(row.blocked_dependency_count || 0) === 0,
+        dependencyBlockedReason:
+          Number(row.blocked_dependency_count || 0) > 0
+            ? 'dependency_not_completed'
+            : null
       }
     }))
 
@@ -2267,6 +2501,117 @@ export class SessionManager extends EventEmitter {
   // ============================================================
 
   /**
+   * Revalidate the immutable admission boundary before an execute loop can touch Git or spawn an
+   * Agent. Future internal/Harness call sites must not treat an arbitrary run ID as authorization.
+   */
+  async assertAdmittedExecutionRun(taskId: string, runId: string): Promise<void> {
+    if (!isCanonicalPositiveBigIntId(taskId) || !isCanonicalPositiveBigIntId(runId)) {
+      throw new StaleRunWriterError(runId, 'task/run ID is not a canonical positive BIGINT string')
+    }
+    const localRunId = this.locallyOwnedRuns.get(taskId)
+    if (localRunId !== runId) {
+      throw new StaleRunWriterError(runId, 'run is not owned by this SessionManager')
+    }
+    if (this.leaseLostRunIds.has(runId)) {
+      throw new StaleRunWriterError(runId, 'heartbeat failed; local writer is quarantined')
+    }
+
+    await withTransaction(async client => {
+      const lockedTaskId = await this.lockTaskForRunWithClient(client, runId)
+      if (lockedTaskId !== taskId) {
+        throw new StaleRunWriterError(runId, `run does not belong to task ${taskId}`)
+      }
+      const fence = await this.runLeaseService.assertRunWriterWithClient(client, runId, true)
+      const row = await client.queryOne<{
+        authorization_id: string | number | null
+        config_snapshot: unknown
+      }>('SELECT authorization_id, config_snapshot FROM task_runs WHERE id = ? FOR UPDATE', [runId])
+      if (!row) throw new StaleRunWriterError(runId, 'run disappeared before execution')
+
+      const evidence: AdmittedExecutionRunEvidence = {
+        taskId: fence.taskId,
+        runType: fence.runType,
+        status: fence.status,
+        authorizationId: row.authorization_id === null ? null : String(row.authorization_id),
+        configSnapshot: this.safeJsonParse(row.config_snapshot, null)
+      }
+      const evidenceError = getAdmittedExecutionRunEvidenceError(taskId, evidence)
+      if (evidenceError) throw new StaleRunWriterError(runId, evidenceError)
+
+      const task = await client.queryOne<{
+        status: TaskStatus
+        auto_execute: string | number | boolean
+        final_plan: string | FinalPlan | null
+      }>(
+        'SELECT status, auto_execute, final_plan FROM tasks WHERE id = ? FOR SHARE',
+        [taskId]
+      )
+      if (task?.status !== 'executing') {
+        throw new StaleRunWriterError(runId, 'task is not in executing state')
+      }
+      const authorization = await client.queryOne<ExecutionAuthorizationEvidence & {
+        id: string | number
+      }>(
+        `SELECT current_auth.id, current_auth.authorization_type,
+                current_auth.risk_acknowledged, current_auth.plan_sha256,
+                parent.authorization_type AS parent_authorization_type,
+                parent.risk_acknowledged AS parent_risk_acknowledged,
+                parent.plan_sha256 AS parent_plan_sha256
+           FROM task_authorizations current_auth
+           LEFT JOIN task_authorizations parent
+             ON parent.id = current_auth.parent_authorization_id
+          WHERE current_auth.id = ? AND current_auth.task_id = ?
+          FOR SHARE`,
+        [evidence.authorizationId, taskId]
+      )
+      if (!authorization) {
+        throw new StaleRunWriterError(runId, 'persisted execution authorization is missing')
+      }
+      const finalPlan = this.safeJsonParse<FinalPlan | null>(task.final_plan, null)
+      if (
+        !finalPlan?.content ||
+        !isExecutionAuthorizationCompatible(
+          databaseBoolean(task.auto_execute),
+          authorization,
+          sha256(finalPlan.content)
+        )
+      ) {
+        throw new StaleRunWriterError(
+          runId,
+          'persisted execution authorization no longer matches the current plan and policy'
+        )
+      }
+      await assertTaskDependenciesCompletedWithClient(client, taskId)
+      const currentDependencyGate = getTaskDependencyAdmissionProjection(
+        await getTaskDependencyState(taskId, client)
+      )
+      const admittedDependencyGate = (
+        evidence.configSnapshot as { dependencyGate: unknown }
+      ).dependencyGate
+      if (canonicalJson(currentDependencyGate) !== canonicalJson(admittedDependencyGate)) {
+        throw new StaleRunWriterError(
+          runId,
+          'task dependencies changed or drifted after atomic run admission'
+        )
+      }
+      const currentEvidenceReferences = getTaskEvidenceReferenceAdmissionProjection(
+        await assertTaskEvidenceReferencesValidWithClient(client, taskId)
+      )
+      const admittedEvidenceReferences = (
+        evidence.configSnapshot as { evidenceReferenceGate: unknown }
+      ).evidenceReferenceGate
+      if (
+        canonicalJson(currentEvidenceReferences) !== canonicalJson(admittedEvidenceReferences)
+      ) {
+        throw new StaleRunWriterError(
+          runId,
+          'evidence references changed or drifted after atomic run admission'
+        )
+      }
+    })
+  }
+
+  /**
    * 创建运行实例
    */
   async createTaskRun(
@@ -2288,6 +2633,12 @@ export class SessionManager extends EventEmitter {
     agentRole: 'A' | 'B' | 'C' = 'A',
     options: TaskRunAdmissionOptions = {}
   ): Promise<string> {
+    if (!isCanonicalPositiveBigIntId(taskId)) {
+      throw new Error('Task ID must be a canonical positive BIGINT string')
+    }
+    if (options.pausedRunId && !isCanonicalPositiveBigIntId(options.pausedRunId)) {
+      throw new Error('Paused run ID must be a canonical positive BIGINT string')
+    }
     if (runType === 'plan' && options.transitionFrom) {
       throw new Error('Plan run admission cannot transition a task into executing')
     }
@@ -2345,6 +2696,18 @@ export class SessionManager extends EventEmitter {
           throw new Error('A paused review checkpoint can only be closed from reviewing state')
         }
       }
+
+      // Dependencies are an admission invariant, not a scheduler hint. Keep upstream task rows
+      // share-locked until the run, authorization and durable leases commit in this transaction.
+      await assertTaskDependenciesCompletedWithClient(client, taskId)
+      const dependencyState = await getTaskDependencyState(taskId, client)
+      // Reusable evidence is contextual input only. Revalidate the local human-acceptance audit,
+      // execution ledger, workspace manifest and every CAS object under the same admission lock;
+      // a drifted pointer fails closed before authorization/leases/run creation can commit.
+      const evidenceReferenceState = await assertTaskEvidenceReferencesValidWithClient(
+        client,
+        taskId
+      )
 
       let pausedRun:
         | {
@@ -2448,7 +2811,9 @@ export class SessionManager extends EventEmitter {
         effectiveAgentConfig,
         globalSettingsUpdatedAt: new Date(globalSetting.updated_at).toISOString(),
         globalSettingsSha256: sha256(JSON.stringify(globalAgentConfig)),
-        taskAgentConfigSha256: sha256(JSON.stringify(taskAgentConfig))
+        taskAgentConfigSha256: sha256(JSON.stringify(taskAgentConfig)),
+        dependencyGate: getTaskDependencyAdmissionProjection(dependencyState),
+        evidenceReferenceGate: getTaskEvidenceReferenceAdmissionProjection(evidenceReferenceState)
       }
       const runResult = await client.execute(
         `INSERT INTO task_runs

@@ -8,7 +8,13 @@ import { success, error } from '../utils/result.js'
 import { getErrorMessage, getErrorStatus } from '../utils/http.js'
 import { orchestrator } from '../services/session/agent-orchestrator.js'
 import { sessionManager } from '../services/session/session-manager.js'
-import { createAdapter } from '../services/agent/provider-registry.js'
+import {
+  createAdapter,
+  getProviderCandidateAssessments,
+  getProviderSelectionContractError,
+  getRegisteredProviderManifests
+} from '../services/agent/provider-registry.js'
+import { PROVIDER_MANIFEST_SCHEMA_VERSION } from '../services/agent/provider-contract.js'
 import {
   getContentLimitsSnapshot,
   getContentLimitValidationError,
@@ -55,7 +61,8 @@ settingsRouter.get('/resources', async (_req, res: Response) => {
 export interface AgentConfigEntry {
   role: 'A' | 'B' | 'C'
   name: string
-  provider: 'claude-code' | 'codex' | 'codewhale'
+  /** Provider id must be present in the compiled registry and satisfy this role's contract. */
+  provider: string
   cliPath: string
   model?: string
   reasoningEffort?: string
@@ -205,7 +212,6 @@ export function getAgentConfigValidationError(value: unknown): string | null {
   if (value.length !== 3) return 'Agent configuration must contain A, B, and C exactly once'
 
   const validRoles = ['A', 'B', 'C'] as const
-  const validProviders = ['claude-code', 'codex', 'codewhale'] as const
   const seenRoles = new Set<string>()
   for (const entry of value) {
     if (!isConfigObject(entry)) return 'Each agent configuration must be an object'
@@ -214,7 +220,7 @@ export function getAgentConfigValidationError(value: unknown): string | null {
     }
     if (seenRoles.has(String(entry.role))) return `Duplicate role: ${String(entry.role)}`
     seenRoles.add(String(entry.role))
-    if (!validProviders.includes(entry.provider as (typeof validProviders)[number])) {
+    if (typeof entry.provider !== 'string' || !entry.provider.trim()) {
       return `Invalid provider: ${String(entry.provider)}`
     }
     if (typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 255) {
@@ -242,6 +248,17 @@ export function getAgentConfigValidationError(value: unknown): string | null {
       !VALID_SERVICE_TIERS.includes(entry.serviceTier as (typeof VALID_SERVICE_TIERS)[number])
     ) {
       return `Agent ${String(entry.role)} has an invalid serviceTier`
+    }
+    const providerContractError = getProviderSelectionContractError({
+      providerId: entry.provider,
+      role: entry.role as 'A' | 'B' | 'C',
+      model: typeof entry.model === 'string' ? entry.model : undefined,
+      reasoningEffort:
+        typeof entry.reasoningEffort === 'string' ? entry.reasoningEffort : undefined,
+      serviceTier: typeof entry.serviceTier === 'string' ? entry.serviceTier : undefined
+    })
+    if (providerContractError) {
+      return `Invalid provider: ${entry.provider}. ${providerContractError}`
     }
     if (typeof entry.enabled !== 'boolean') {
       return `Agent ${String(entry.role)} enabled must be boolean`
@@ -451,6 +468,17 @@ settingsRouter.get('/agents', (_req, res: Response) => {
   } catch (err) {
     res.status(getErrorStatus(err)).json(error(getErrorMessage(err)))
   }
+})
+
+// Compiled registry inventory only. Candidate assessments have no factory and cannot be selected.
+settingsRouter.get('/providers', (_req, res: Response) => {
+  res.json(
+    success({
+      schemaVersion: PROVIDER_MANIFEST_SCHEMA_VERSION,
+      providers: getRegisteredProviderManifests(),
+      candidates: getProviderCandidateAssessments()
+    })
+  )
 })
 
 // 更新 Agent 配置

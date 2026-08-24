@@ -13,6 +13,10 @@ import tasksRouter from './routes/tasks'
 import workspaceRouter from './routes/workspace'
 import { observabilityRouter } from './routes/observability'
 import { governanceRouter } from './routes/governance'
+import { deliveryRouter } from './routes/delivery'
+import { recommendationsRouter } from './routes/recommendations'
+import { systemRouter } from './routes/system'
+import { evidenceReferencesRouter } from './routes/evidence-references'
 import { orchestrator } from './services/session/agent-orchestrator'
 import {
   registerBuiltinProviders,
@@ -57,6 +61,7 @@ import {
 import { startSloEvaluator } from './services/observability/slo-service'
 import { recoverTaskWorktrees } from './services/task-worktree-service'
 import { reconcileVerificationProfilePaths } from './services/verification-baseline-service'
+import { ensureBuiltinGovernancePacks } from './services/governance-pack-service'
 
 function reportWorktreeRecovery(
   stage: 'pre_run_recovery' | 'post_run_recovery' | 'periodic_post_run_recovery',
@@ -83,6 +88,7 @@ async function main() {
 
   // 数据结构不完整时继续启动会产生不可恢复的半写入，迁移失败必须终止。
   await runMigrations()
+  await ensureBuiltinGovernancePacks()
 
   // Pre-canonicalization releases could persist the same repository under slash/case/symlink
   // aliases. Merge those rows before any run can evaluate or lock a Verification Profile.
@@ -267,6 +273,10 @@ async function main() {
   app.use('/api/v1/workspace', workspaceRouter)
   app.use('/api/v1/observability', observabilityRouter)
   app.use('/api/v1/governance', governanceRouter)
+  app.use('/api/v1/deliveries', deliveryRouter)
+  app.use('/api/v1/recommendations', recommendationsRouter)
+  app.use('/api/v1/system', systemRouter)
+  app.use('/api/v1/evidence', evidenceReferencesRouter)
 
   // Liveness has no dependencies; readiness is a traffic-admission check and includes MySQL.
   let shuttingDown = false

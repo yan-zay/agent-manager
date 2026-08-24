@@ -18,6 +18,7 @@ import {
 } from '../services/content-limit-service.js'
 import { DEFAULT_ITERATION_CONFIG } from '../services/iteration-config-service.js'
 import { orchestrator } from '../services/session/agent-orchestrator.js'
+import { registerBuiltinProviders } from '../services/agent/provider-registry.js'
 
 const validConfig: AgentConfigEntry[] = [
   {
@@ -86,6 +87,22 @@ describe('agent configuration validation', () => {
         )
       ) || '',
       /serviceTier/
+    )
+    assert.match(
+      getAgentConfigValidationError(
+        validConfig.map(entry =>
+          entry.role === 'B' ? { ...entry, provider: 'deepseek-harness' } : entry
+        )
+      ) || '',
+      /not registered/
+    )
+    assert.match(
+      getAgentConfigValidationError(
+        validConfig.map(entry =>
+          entry.role === 'A' ? { ...entry, reasoningEffort: 'high' } : entry
+        )
+      ) || '',
+      /does not support reasoningEffort/
     )
   })
 })
@@ -220,6 +237,35 @@ describe('agent inference probe validation', () => {
     assert.equal(isExpectedAgentProbeResponse('OK - ready'), false)
     assert.equal(isExpectedAgentProbeResponse('inspected the workspace'), false)
     assert.equal(isExpectedAgentProbeResponse(''), false)
+  })
+})
+
+describe('provider capability inventory', () => {
+  it('exposes registered manifests and keeps preview candidates non-selectable', async () => {
+    registerBuiltinProviders()
+    const app = express()
+    app.use(express.json())
+    app.use('/api/v1/settings', settingsRouter)
+
+    const response = await request(app).get('/api/v1/settings/providers').expect(200)
+    assert.equal(response.body.success, true)
+    assert.equal(response.body.data.schemaVersion, 1)
+    const codex = response.body.data.providers.find(
+      (provider: { providerId: string }) => provider.providerId === 'codex'
+    )
+    assert.ok(codex)
+    assert.deepEqual(codex.activation, {
+      automatic: false,
+      requiresExplicitConfiguration: true
+    })
+    const deepSeek = response.body.data.candidates.find(
+      (candidate: { providerId: string }) => candidate.providerId === 'deepseek-harness'
+    )
+    assert.ok(deepSeek)
+    assert.equal(deepSeek.upstreamVersion, '0.1.1-rc.2')
+    assert.equal(deepSeek.assessedAt, '2026-08-24')
+    assert.equal(deepSeek.registered, false)
+    assert.equal(deepSeek.selectable, false)
   })
 })
 

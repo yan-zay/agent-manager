@@ -5,6 +5,7 @@ import type { ChatMessage, TaskStatus } from '../types/session.js'
 import type { LocalControlSecurity } from '../security/local-control.js'
 import { getControlHandshakeError } from '../security/control-handshake.js'
 import { logRuntimeError } from '../services/observability/runtime-log.js'
+import { isCanonicalPositiveBigIntId } from '../utils/positive-bigint-id.js'
 
 // 消息去重：记录最近推送的消息 ID，避免 full snapshot 和 incremental 重复
 const recentMessageIds = new Map<string, Set<string>>()
@@ -129,12 +130,7 @@ export function setupWebSocket(httpServer: HttpServer, security: LocalControlSec
     socket.on('task:subscribe', async (data: { taskId: string }) => {
       try {
         const taskId = data?.taskId
-        if (
-          typeof taskId !== 'string' ||
-          !/^\d{1,19}$/.test(taskId) ||
-          BigInt(taskId) <= 0n ||
-          BigInt(taskId) > 9223372036854775807n
-        ) {
+        if (!isCanonicalPositiveBigIntId(taskId)) {
           socket.emit('task:error', { message: 'A valid taskId is required' })
           return
         }

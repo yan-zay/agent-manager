@@ -17,6 +17,7 @@ import {
   sessionManager
 } from './session-manager.js'
 import type { AgentAdapter, AgentExecuteOptions } from '../../types/agent.js'
+import { getProviderDefaultExecutable } from '../agent/provider-registry.js'
 import type {
   TaskSession,
   CodeReview,
@@ -387,16 +388,15 @@ export class AgentOrchestrator extends EventEmitter {
 
       // 任务级配置了不同 provider、CLI 或 model，创建并缓存任务专属适配器。
       // CLI 优先级：任务配置 > provider 默认值（而非旧的全局 CLI，避免 provider 切换后路径错配）
-      const defaultCliMap: Record<string, string> = {
-        'claude-code': 'claude',
-        codex: 'codex',
-        codewhale: 'codewhale'
-      }
+      const providerDefaultCli = taskCfg.provider
+        ? getProviderDefaultExecutable(taskCfg.provider)
+        : undefined
       const cliPath =
         taskCfg.cliPath ||
-        (taskCfg.provider ? defaultCliMap[taskCfg.provider] : undefined) ||
+        providerDefaultCli ||
         globalAgent?.cliPath ||
-        'claude'
+        ''
+      if (!cliPath) throw new Error(`Provider ${taskCfg.provider} has no default executable`)
       const { createAdapter } = await import('../agent/provider-registry.js')
       const signature = JSON.stringify({
         provider: taskCfg.provider,
@@ -1321,11 +1321,14 @@ export class AgentOrchestrator extends EventEmitter {
     return true
   }
 
-  async executeDevelopmentLoop(
+  private async executeDevelopmentLoop(
     taskId: string,
     retryMode: string | undefined,
     admittedRunId: string
   ): Promise<void> {
+    // A run ID is evidence only after the control plane revalidates its authorization, dependency
+    // snapshot, durable leases and fencing tokens. Keep this before every Git/Agent operation.
+    await this.sessionStore.assertAdmittedExecutionRun(taskId, admittedRunId)
     const session = await this.sessionStore.getTask(taskId)
     if (!session) throw new Error('Task not found')
 
@@ -2731,7 +2734,8 @@ ${reviewContext || '无'}
             cmd.name || cmd.command,
             cmd.command,
             cmd.required !== false,
-            cmd.timeout || 120000
+            cmd.timeout || 120000,
+            cmd.envAllowlist ?? []
           )
         )
       }
@@ -2947,7 +2951,8 @@ ${reviewContext || '无'}
     name: string,
     command: string,
     required: boolean,
-    timeout: number
+    timeout: number,
+    envAllowlist: readonly string[] = []
   ): Promise<VerificationResult> {
     const start = Date.now()
     try {
@@ -2964,14 +2969,14 @@ ${reviewContext || '无'}
                 '-Command',
                 '$spec = ConvertFrom-Json -InputObject $env:AI_FACTORY_VERIFICATION_ARGV; $command = [string]$spec.executable; [string[]]$commandArgs = @($spec.arguments); & $command $commandArgs; exit $LASTEXITCODE'
               ],
-              env: {
+              envOverlay: {
                 AI_FACTORY_VERIFICATION_ARGV: JSON.stringify({
                   executable,
                   arguments: args
                 })
               }
             }
-          : { executable, args, env: {} }
+          : { executable, args, envOverlay: {} }
       const controller = new AbortController()
       const taskSignal = this.getTaskSignal(taskId)
       const signal = AbortSignal.any([controller.signal, taskSignal])
@@ -2990,10 +2995,11 @@ ${reviewContext || '无'}
               timeout
             ),
             maxOutputBytes: getRuntimeResourceLimits().agentOutputBytes,
-            env: {
-              ...process.env,
+            allowedEnvNames: envAllowlist,
+            allowedSensitiveEnvNames: [],
+            envOverlay: {
               CI: process.env.CI || '1',
-              ...execution.env
+              ...execution.envOverlay
             }
           }
         )

@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import {
+  getAdmittedExecutionRunEvidenceError,
   isExecutionAuthorizationCompatible,
   isTerminalTaskRunStatus,
   resolveEffectiveAgentConfig,
@@ -174,6 +175,137 @@ describe('SessionManager production logic', () => {
       assert.equal(
         isExecutionAuthorizationCompatible(false, { ...manualApproval, plan_sha256: 'stale-plan' }, plan),
         false
+      )
+    })
+
+    it('requires complete execute admission evidence before an Agent loop can start', () => {
+      const valid = {
+        taskId: '13',
+        runType: 'execute' as const,
+        status: 'running',
+        authorizationId: '7',
+        configSnapshot: {
+          dependencyGate: {
+            dependencyTaskIds: ['9007199254740993', '9223372036854775807'],
+            completedCount: 2,
+            admittedReady: true
+          },
+          evidenceReferenceGate: {
+            validationPolicy: 'local-accepted-evidence-v1',
+            usageScope: 'context_only',
+            referenceCount: 1,
+            references: [
+              {
+                upstreamTaskId: '9007199254740993',
+                bindingSha256: 'a'.repeat(64),
+                evidenceRootSha256: 'b'.repeat(64),
+                workspaceSnapshotId: `sha256:${'c'.repeat(64)}`
+              }
+            ],
+            inheritedAuthorities: {
+              executionAuthorization: false,
+              verificationWaiver: false,
+              reviewerApproval: false,
+              humanAcceptance: false
+            }
+          }
+        }
+      }
+      assert.equal(getAdmittedExecutionRunEvidenceError('13', valid), null)
+      assert.match(
+        getAdmittedExecutionRunEvidenceError('13', {
+          ...valid,
+          configSnapshot: {
+            dependencyGate: {
+              dependencyTaskIds: ['01'],
+              completedCount: 1,
+              admittedReady: true
+            },
+            evidenceReferenceGate: valid.configSnapshot.evidenceReferenceGate
+          }
+        }) || '',
+        /invalid task IDs/
+      )
+      assert.match(
+        getAdmittedExecutionRunEvidenceError('13', {
+          ...valid,
+          configSnapshot: {
+            dependencyGate: {
+              dependencyTaskIds: ['9007199254740993'],
+              completedCount: 0,
+              admittedReady: true
+            },
+            evidenceReferenceGate: valid.configSnapshot.evidenceReferenceGate
+          }
+        }) || '',
+        /completion evidence is inconsistent/
+      )
+      assert.match(
+        getAdmittedExecutionRunEvidenceError('13', {
+          ...valid,
+          configSnapshot: {
+            dependencyGate: {
+              dependencyTaskIds: ['9223372036854775807', '9007199254740993'],
+              completedCount: 2,
+              admittedReady: true
+            },
+            evidenceReferenceGate: valid.configSnapshot.evidenceReferenceGate
+          }
+        }) || '',
+        /not canonically ordered/
+      )
+      assert.match(
+        getAdmittedExecutionRunEvidenceError('13', {
+          ...valid,
+          authorizationId: null
+        }) || '',
+        /no valid persisted authorization/
+      )
+      assert.match(
+        getAdmittedExecutionRunEvidenceError('13', {
+          ...valid,
+          status: 'paused'
+        }) || '',
+        /not running/
+      )
+      assert.match(
+        getAdmittedExecutionRunEvidenceError('13', {
+          ...valid,
+          configSnapshot: {
+            dependencyGate: valid.configSnapshot.dependencyGate
+          }
+        }) || '',
+        /no evidence reference gate/
+      )
+      assert.match(
+        getAdmittedExecutionRunEvidenceError('13', {
+          ...valid,
+          configSnapshot: {
+            dependencyGate: valid.configSnapshot.dependencyGate,
+            evidenceReferenceGate: {
+              ...valid.configSnapshot.evidenceReferenceGate,
+              inheritedAuthorities: {
+                ...valid.configSnapshot.evidenceReferenceGate.inheritedAuthorities,
+                verificationWaiver: true
+              }
+            }
+          }
+        }) || '',
+        /inherited authority/
+      )
+      assert.match(
+        getAdmittedExecutionRunEvidenceError('13', {
+          ...valid,
+          configSnapshot: {
+            dependencyGate: {
+              dependencyTaskIds: ['9223372036854775807'],
+              completedCount: 1,
+              admittedReady: true
+            },
+            evidenceReferenceGate: valid.configSnapshot.evidenceReferenceGate
+          }
+        }) || '',
+        /not a declared dependency/
       )
     })
   })
@@ -509,6 +641,9 @@ describe('SessionManager production logic', () => {
         ]
       )
       assert.equal(effective[1].cliPath, 'codewhale')
+      assert.equal(effective[1].providerContract.providerId, 'codewhale')
+      assert.equal(effective[1].providerContract.contract, 'ai-factory.agent-harness/v1')
+      assert.match(effective[1].providerContract.manifestSha256, /^[a-f0-9]{64}$/)
     })
   })
 })

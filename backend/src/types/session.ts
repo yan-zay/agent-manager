@@ -278,7 +278,8 @@ export interface TaskAgentConfig {
   /** Agent 名称 */
   name: string
   /** Agent 类型 */
-  provider: 'claude-code' | 'codex' | 'codewhale'
+  /** Provider id must resolve through the compiled provider registry. */
+  provider: string
   /** 是否继承全局 Settings；默认 true */
   inheritGlobal?: boolean
   /** CLI 路径（覆盖全局配置） */
@@ -388,6 +389,8 @@ export interface CreateTaskRequest {
   /** API 只接受用户提供的理由；批准人和时间由控制面生成。 */
   verificationWaiver?: { reason: string; expiresAt: string }
   workspaceMode?: 'strict_branch' | 'worktree'
+  /** Composite-task prerequisites, committed in the same transaction as task creation. */
+  dependencyTaskIds?: string[]
 }
 
 /** 添加消息请求 */

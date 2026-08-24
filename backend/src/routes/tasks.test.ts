@@ -6,7 +6,9 @@ import {
   canStartTaskExecution,
   EXECUTION_START_STATUSES,
   getReviewResumeState,
+  getTaskDependencyIdsValidationError,
   getTaskPathPolicyValidationError,
+  isValidTaskListOrder,
   isValidRetryMode,
   isValidStatus,
   isValidTaskId,
@@ -26,7 +28,17 @@ describe('Tasks route production validation', () => {
     })
 
     it('rejects malformed and non-positive IDs', () => {
-      for (const id of ['', '0', '-1', '1.5', '12abc', '9223372036854775808', '1'.repeat(100)]) {
+      for (const id of [
+        '',
+        '0',
+        '00',
+        '01',
+        '-1',
+        '1.5',
+        '12abc',
+        '9223372036854775808',
+        '1'.repeat(100),
+      ]) {
         assert.equal(isValidTaskId(id), false, id)
       }
     })
@@ -95,6 +107,32 @@ describe('Tasks route production validation', () => {
     })
   })
 
+  describe('composite task API validation', () => {
+    it('allows explicit empty/valid dependency replacements and supported queue orders', () => {
+      assert.equal(getTaskDependencyIdsValidationError([], '9'), null)
+      assert.equal(getTaskDependencyIdsValidationError(['1', '2'], '9'), null)
+      assert.equal(getTaskDependencyIdsValidationError(['9223372036854775807'], '9'), null)
+      assert.equal(isValidTaskListOrder('updated'), true)
+      assert.equal(isValidTaskListOrder('dependency-readiness'), true)
+      assert.equal(isValidTaskListOrder('priority'), false)
+    })
+
+    it('rejects self edges, duplicates, numeric JSON IDs, malformed IDs, and oversized graphs', () => {
+      assert.match(getTaskDependencyIdsValidationError(['9'], '9') || '', /itself/)
+      assert.match(getTaskDependencyIdsValidationError(['1', '1'], '9') || '', /duplicates/)
+      assert.match(getTaskDependencyIdsValidationError([1], '9') || '', /string IDs/)
+      assert.match(getTaskDependencyIdsValidationError(['0'], '9') || '', /string IDs/)
+      assert.match(getTaskDependencyIdsValidationError(['01'], '9') || '', /string IDs/)
+      assert.match(
+        getTaskDependencyIdsValidationError(
+          Array.from({ length: 101 }, (_, index) => String(index + 1)),
+          '999'
+        ) || '',
+        /at most 100/
+      )
+    })
+  })
+
   describe('create task body validation', () => {
     it('accepts typed task input and rejects coercion-prone values', () => {
       assert.equal(
@@ -102,6 +140,7 @@ describe('Tasks route production validation', () => {
           name: 'task',
           requirement: 'requirement',
           autoExecute: false,
+          dependencyTaskIds: ['1', '2']
         }),
         null
       )
@@ -209,6 +248,7 @@ describe('Tasks route production validation', () => {
           requirement: 'historical task',
           autoExecute: true,
           directExecutionRiskAccepted: true,
+          dependencyTaskIds: ['42'],
           verificationWaiver: {
             reason: 'historical waiver cannot authorize this import',
             expiresAt: '2099-08-13T00:00:00.000Z'
