@@ -9,31 +9,26 @@ import { createHash } from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { query, execute, withNamedDatabaseLock } from './db.js'
+import { DATABASE_SCHEMA_FILES } from './schema-version.js'
 
 const SCHEMA_DIR = join(__dirname, '..', 'schema')
 
-// V5 schema 文件，按依赖顺序应用（task_runs 依赖 tasks）
-const V5_SCHEMA_FILES = [
-  '04-tasks-table.sql', // tasks + task_logs
-  '07-settings-table.sql', // settings
-  '08-task-runs-table.sql', // task_runs（外键依赖 tasks）
-  '09-verification-profiles.sql', // verification_profiles
-  '10-agent-invocations.sql', // agent_invocations（依赖 tasks + task_runs）
-  '11-control-plane-audit.sql', // explicit authorization + hash-chained audit events
-  '12-durable-run-leases.sql', // persistent task/project leases + monotonic fencing tokens
-  '13-resource-governance.sql', // task hard budgets + bounded invocation queue audit
-  '14-workspace-artifacts.sql', // per-task content-addressed workspace artifact ledger
-  '15-task-history-artifacts.sql', // normalized task history + general CAS references
-  '17-verification-baselines.sql', // immutable Verification baseline/differential evidence
-  '18-observability-slo.sql', // correlation events, durable SLO alerts, invocation request ids
-  '19-risk-policy-templates.sql', // versioned direct-execution policy + safe task templates
-  '20-task-worktrees.sql', // optional, budgeted, auditable same-repository isolation
-]
-
-const MIGRATION_LOCK_NAME = 'ai-factory-manager:schema'
+const MIGRATION_LOCK_PREFIX = 'ai-factory-manager:schema'
 
 function schemaChecksum(sql: string): string {
-  return createHash('sha256').update(sql.replace(/\r\n/g, '\n'), 'utf8').digest('hex')
+  return createHash('sha256')
+    .update(sql.replace(/\r\n/g, '\n'), 'utf8')
+    .digest('hex')
+}
+
+export function databaseMigrationLockName(database: string): string {
+  const normalized = database.trim().toLowerCase()
+  if (!normalized) throw new Error('Cannot acquire a migration lock without a database')
+  const databaseHash = createHash('sha256')
+    .update(normalized, 'utf8')
+    .digest('hex')
+    .slice(0, 32)
+  return `${MIGRATION_LOCK_PREFIX}:${databaseHash}`
 }
 
 /**
@@ -45,13 +40,13 @@ function splitSqlStatements(sql: string): string[] {
   // 移除单行注释（-- 开头的行为空行）
   const noComments = sql
     .split('\n')
-    .filter(line => !line.trimStart().startsWith('--'))
+    .filter((line) => !line.trimStart().startsWith('--'))
     .join('\n')
 
   return noComments
     .split(';')
-    .map(s => s.trim())
-    .filter(s => s.length > 0)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
 }
 
 type RecoverableColumn = {
@@ -163,12 +158,14 @@ async function recoverableSchemaObjectExists(
     [expected.table, expected.name]
   )
   if (rows.length === 0) return false
-  const actualColumns = rows.map(row => row.COLUMN_NAME)
+  const actualColumns = rows.map((row) => row.COLUMN_NAME)
   const compatible =
     actualColumns.length === expected.columns.length &&
-    actualColumns.every((column, index) => column === expected.columns[index]) &&
+    actualColumns.every(
+      (column, index) => column === expected.columns[index]
+    ) &&
     rows.every((row, index) => Number(row.SEQ_IN_INDEX) === index + 1) &&
-    rows.every(row => Number(row.NON_UNIQUE) === (expected.unique ? 0 : 1))
+    rows.every((row) => Number(row.NON_UNIQUE) === (expected.unique ? 0 : 1))
   if (!compatible) {
     throw new Error(
       `Migration ${file} found incompatible partially-applied index ${expected.table}.${expected.name}`
@@ -183,7 +180,8 @@ export function retrySafeMigrationStatement(
   statementIndex: number,
   statement: string
 ): string {
-  if (file !== '18-observability-slo.sql' || statementIndex !== 2) return statement
+  if (file !== '18-observability-slo.sql' || statementIndex !== 2)
+    return statement
   return `${statement}\n   AND error_message NOT REGEXP '^LEGACY_ERROR sha256:[0-9a-f]{64}$'`
 }
 
@@ -201,7 +199,9 @@ async function migrateTaskStatusEnum(): Promise<void> {
   await execute(
     "ALTER TABLE tasks MODIFY COLUMN status ENUM('planning','plan_ready','approved','executing','reviewing','awaiting_acceptance','completed','failed','cancelled') NOT NULL DEFAULT 'planning'"
   )
-  console.log('[Migration] Upgraded tasks.status ENUM (added awaiting_acceptance)')
+  console.log(
+    '[Migration] Upgraded tasks.status ENUM (added awaiting_acceptance)'
+  )
 }
 
 async function migrateTaskRunStatusEnum(): Promise<void> {
@@ -221,8 +221,13 @@ async function migrateTaskRunStatusEnum(): Promise<void> {
  */
 export async function runMigrations(): Promise<void> {
   console.log('[Migration] Running database migrations...')
+  const databaseRows = await query<{ database_name: string | null }>(
+    'SELECT DATABASE() AS database_name'
+  )
+  const databaseName = databaseRows[0]?.database_name
+  if (!databaseName) throw new Error('Database connection has no selected schema')
 
-  await withNamedDatabaseLock(MIGRATION_LOCK_NAME, 60, async () => {
+  await withNamedDatabaseLock(databaseMigrationLockName(databaseName), 60, async () => {
     await execute(
       `CREATE TABLE IF NOT EXISTS schema_migrations (
          migration_name VARCHAR(255) PRIMARY KEY,
@@ -231,7 +236,7 @@ export async function runMigrations(): Promise<void> {
        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
     )
 
-    for (const file of V5_SCHEMA_FILES) {
+    for (const file of DATABASE_SCHEMA_FILES) {
       const sql = readFileSync(join(SCHEMA_DIR, file), 'utf-8')
       const checksum = schemaChecksum(sql)
       const rows = await query<{ checksum_sha256: string }>(
@@ -246,7 +251,8 @@ export async function runMigrations(): Promise<void> {
       if (!rows[0]) {
         const statements = splitSqlStatements(sql)
         for (const [statementIndex, stmt] of statements.entries()) {
-          if (await recoverableSchemaObjectExists(file, statementIndex)) continue
+          if (await recoverableSchemaObjectExists(file, statementIndex))
+            continue
           await query(retrySafeMigrationStatement(file, statementIndex, stmt))
         }
         await execute(
@@ -281,7 +287,9 @@ async function migrateTaskTextColumns(): Promise<void> {
   for (const row of rows) {
     if (row.DATA_TYPE.toLowerCase() === 'longtext') continue
     const nullable = row.COLUMN_NAME === 'description' ? 'NULL' : 'NOT NULL'
-    await execute(`ALTER TABLE tasks MODIFY COLUMN ${row.COLUMN_NAME} LONGTEXT ${nullable}`)
+    await execute(
+      `ALTER TABLE tasks MODIFY COLUMN ${row.COLUMN_NAME} LONGTEXT ${nullable}`
+    )
     console.log(`[Migration] Upgraded tasks.${row.COLUMN_NAME} to LONGTEXT`)
   }
 }
@@ -307,11 +315,11 @@ async function migrateTaskExecutionPolicyColumns(): Promise<void> {
   const rows = await query<{ COLUMN_NAME: string }>(
     "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tasks' AND COLUMN_NAME IN ('path_policy', 'verification_waiver')"
   )
-  const existing = new Set(rows.map(row => row.COLUMN_NAME))
+  const existing = new Set(rows.map((row) => row.COLUMN_NAME))
 
   if (!existing.has('path_policy')) {
     await execute(
-      "ALTER TABLE tasks ADD COLUMN path_policy JSON DEFAULT NULL COMMENT '{\"allow\":[],\"deny\":[]} task-level change path gate' AFTER base_commit"
+      'ALTER TABLE tasks ADD COLUMN path_policy JSON DEFAULT NULL COMMENT \'{"allow":[],"deny":[]} task-level change path gate\' AFTER base_commit'
     )
     console.log('[Migration] Added tasks.path_policy column')
   }
@@ -327,7 +335,7 @@ async function migrateTaskRunEvidenceColumns(): Promise<void> {
   const rows = await query<{ COLUMN_NAME: string }>(
     "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'task_runs' AND COLUMN_NAME IN ('authorization_id', 'config_snapshot')"
   )
-  const existing = new Set(rows.map(row => row.COLUMN_NAME))
+  const existing = new Set(rows.map((row) => row.COLUMN_NAME))
   if (!existing.has('authorization_id')) {
     await execute(
       "ALTER TABLE task_runs ADD COLUMN authorization_id BIGINT NULL COMMENT 'authorization evidence used for a write run' AFTER agent_role"
@@ -344,7 +352,7 @@ async function migrateTaskRunLeaseColumns(): Promise<void> {
   const rows = await query<{ COLUMN_NAME: string }>(
     "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'task_runs' AND COLUMN_NAME IN ('lease_holder_id', 'task_fencing_token', 'project_fencing_token', 'writer_version')"
   )
-  const existing = new Set(rows.map(row => row.COLUMN_NAME))
+  const existing = new Set(rows.map((row) => row.COLUMN_NAME))
   if (!existing.has('lease_holder_id')) {
     await execute(
       "ALTER TABLE task_runs ADD COLUMN lease_holder_id VARCHAR(128) NULL COMMENT 'unique durable lease admission owner' AFTER config_snapshot"
@@ -369,7 +377,9 @@ async function migrateTaskRunLeaseColumns(): Promise<void> {
     "SELECT DISTINCT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'task_runs' AND INDEX_NAME = 'idx_task_runs_lease_holder'"
   )
   if (indexes.length === 0) {
-    await execute('ALTER TABLE task_runs ADD INDEX idx_task_runs_lease_holder (lease_holder_id)')
+    await execute(
+      'ALTER TABLE task_runs ADD INDEX idx_task_runs_lease_holder (lease_holder_id)'
+    )
   }
 }
 
@@ -377,7 +387,7 @@ async function migrateInvocationEvidenceColumns(): Promise<void> {
   const rows = await query<{ COLUMN_NAME: string }>(
     "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'agent_invocations' AND COLUMN_NAME IN ('reasoning_effort', 'service_tier', 'estimated_cost_usd')"
   )
-  const existing = new Set(rows.map(row => row.COLUMN_NAME))
+  const existing = new Set(rows.map((row) => row.COLUMN_NAME))
   if (!existing.has('reasoning_effort')) {
     await execute(
       'ALTER TABLE agent_invocations ADD COLUMN reasoning_effort VARCHAR(32) NULL AFTER model'
@@ -399,7 +409,7 @@ async function migrateInvocationResourceColumns(): Promise<void> {
   const rows = await query<{ COLUMN_NAME: string }>(
     "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'agent_invocations' AND COLUMN_NAME IN ('raw_output_bytes', 'peak_process_rss_bytes')"
   )
-  const existing = new Set(rows.map(row => row.COLUMN_NAME))
+  const existing = new Set(rows.map((row) => row.COLUMN_NAME))
   if (!existing.has('raw_output_bytes')) {
     await execute(
       'ALTER TABLE agent_invocations ADD COLUMN raw_output_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER output_bytes'
@@ -435,7 +445,7 @@ async function migrateTaskHistoryColumns(): Promise<void> {
        AND COLUMN_NAME IN ('history_storage_version', 'message_count', 'plan_version_count',
                            'execution_version_count', 'code_review_count')`
   )
-  const existing = new Set(rows.map(row => row.COLUMN_NAME))
+  const existing = new Set(rows.map((row) => row.COLUMN_NAME))
   for (const [column, definition] of definitions) {
     if (existing.has(column)) continue
     await execute(`ALTER TABLE tasks ADD COLUMN ${column} ${definition}`)
