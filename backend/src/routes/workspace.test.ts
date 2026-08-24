@@ -25,7 +25,13 @@ describe('workspace production policies', () => {
   it('validates verification command structure and limits', () => {
     assert.equal(
       getVerificationCommandsValidationError([
-        { name: 'test', command: 'npm test', required: true, timeout: 120000 },
+        {
+          name: 'test',
+          command: 'npm test',
+          required: true,
+          timeout: 120000,
+          envAllowlist: ['BUILD_MODE']
+        }
       ]),
       null
     )
@@ -49,6 +55,24 @@ describe('workspace production policies', () => {
     assert.match(
       getVerificationCommandsValidationError([{ name: 'broken', command: 'npm "test' }]) || '',
       /Unclosed quote/
+    )
+    assert.match(
+      getVerificationCommandsValidationError([
+        { name: 'secret', command: 'npm test', envAllowlist: ['OPENAI_API_KEY'] }
+      ]) || '',
+      /Sensitive/
+    )
+    assert.match(
+      getVerificationCommandsValidationError([
+        { name: 'database', command: 'npm test', envAllowlist: ['AI_FACTORY_MYSQL_HOST'] }
+      ]) || '',
+      /restricted/
+    )
+    assert.match(
+      getVerificationCommandsValidationError([
+        { name: 'duplicate', command: 'npm test', envAllowlist: ['BUILD_MODE', 'build_mode'] }
+      ]) || '',
+      /duplicate/
     )
   })
 })

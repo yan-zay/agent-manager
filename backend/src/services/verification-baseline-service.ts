@@ -44,9 +44,10 @@ export interface VerificationProfileTaskBinding {
 export function getVerificationProfileProjectPath(
   task: VerificationProfileTaskBinding
 ): string | undefined {
-  const rawPath = task.workspaceMode === 'worktree'
-    ? task.sourceProjectPath
-    : task.projectPath
+  const rawPath =
+    task.workspaceMode === 'worktree'
+      ? task.sourceProjectPath
+      : task.projectPath
   return rawPath ? canonicalizeProjectPath(rawPath) : undefined
 }
 
@@ -84,7 +85,9 @@ export function buildVerificationProfileSnapshot(
   commands: readonly VerificationCommand[]
 ): VerificationProfileSnapshot {
   const normalized = normalizeVerificationCommands(commands)
-  const profileSha256 = sha256(canonicalJson({ source, name, version, commands: normalized }))
+  const profileSha256 = sha256(
+    canonicalJson({ source, name, version, commands: normalized })
+  )
   return { source, name, version, profileSha256, commands: normalized }
 }
 
@@ -146,17 +149,43 @@ export async function saveVerificationProfile(
   projectPath: string,
   name: string,
   commands: unknown
-): Promise<{ projectPath: string; name: string; commands: VerificationCommand[] }> {
+): Promise<{
+  projectPath: string
+  name: string
+  commands: VerificationCommand[]
+}> {
   const canonicalProjectPath = canonicalizeProjectPath(projectPath)
   const normalizedCommands = normalizeVerificationCommands(commands)
-  await execute(
-    `INSERT INTO verification_profiles (project_path, name, commands)
-     VALUES (?, ?, ?)
-     ON DUPLICATE KEY UPDATE name = VALUES(name), commands = VALUES(commands),
-       updated_at = UTC_TIMESTAMP(3)`,
-    [canonicalProjectPath, name, JSON.stringify(normalizedCommands)]
-  )
-  return { projectPath: canonicalProjectPath, name, commands: normalizedCommands }
+  await withTransaction(async (client) => {
+    const targetKeySha256 = sha256(canonicalProjectPath)
+    // Serialize with pack activation even if no active row exists. The active-target index makes
+    // this a bounded next-key lock; the subsequent resource write and supersession are atomic.
+    await client.query(
+      `SELECT id FROM governance_pack_activations
+        WHERE target_kind = 'repository' AND target_key_sha256 = ?
+          AND target_key = ? AND active = 1 FOR UPDATE`,
+      [targetKeySha256, canonicalProjectPath]
+    )
+    await client.execute(
+      `INSERT INTO verification_profiles (project_path, name, commands)
+       VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE name = VALUES(name), commands = VALUES(commands),
+         updated_at = UTC_TIMESTAMP(3)`,
+      [canonicalProjectPath, name, JSON.stringify(normalizedCommands)]
+    )
+    await client.execute(
+      `UPDATE governance_pack_activations
+          SET active = 0, superseded_at = UTC_TIMESTAMP(3)
+        WHERE target_kind = 'repository' AND target_key_sha256 = ?
+          AND target_key = ? AND active = 1`,
+      [targetKeySha256, canonicalProjectPath]
+    )
+  })
+  return {
+    projectPath: canonicalProjectPath,
+    name,
+    commands: normalizedCommands
+  }
 }
 
 /**
@@ -166,7 +195,7 @@ export async function saveVerificationProfile(
  * alias; acceptance must re-run verification against the surviving canonical profile.
  */
 export async function reconcileVerificationProfilePaths(): Promise<number> {
-  return withTransaction(async client => {
+  return withTransaction(async (client) => {
     const rows = await client.query<VerificationProfileReconciliationRow>(
       `SELECT id, project_path, name, commands, updated_at
        FROM verification_profiles ORDER BY id ASC FOR UPDATE`
@@ -182,26 +211,36 @@ export async function reconcileVerificationProfilePaths(): Promise<number> {
     let changed = 0
     for (const [canonicalProjectPath, group] of groups) {
       const ordered = [...group].sort((left, right) => {
-        const timeDelta = new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime()
+        const timeDelta =
+          new Date(right.updated_at).getTime() -
+          new Date(left.updated_at).getTime()
         if (timeDelta !== 0) return timeDelta
         const leftId = BigInt(String(left.id))
         const rightId = BigInt(String(right.id))
         return leftId < rightId ? 1 : leftId > rightId ? -1 : 0
       })
       const winner = ordered[0]
-      const normalizedCommands = normalizeVerificationCommands(parseJson<unknown>(winner.commands))
+      const normalizedCommands = normalizeVerificationCommands(
+        parseJson<unknown>(winner.commands)
+      )
       const needsCanonicalUpdate = winner.project_path !== canonicalProjectPath
       if (ordered.length === 1 && !needsCanonicalUpdate) continue
 
       for (const duplicate of ordered.slice(1)) {
-        await client.execute('DELETE FROM verification_profiles WHERE id = ?', [String(duplicate.id)])
+        await client.execute('DELETE FROM verification_profiles WHERE id = ?', [
+          String(duplicate.id)
+        ])
         changed++
       }
       await client.execute(
         `UPDATE verification_profiles
          SET project_path = ?, commands = ?, updated_at = UTC_TIMESTAMP(3)
          WHERE id = ?`,
-        [canonicalProjectPath, JSON.stringify(normalizedCommands), String(winner.id)]
+        [
+          canonicalProjectPath,
+          JSON.stringify(normalizedCommands),
+          String(winner.id)
+        ]
       )
       if (needsCanonicalUpdate) changed++
     }
@@ -211,7 +250,10 @@ export async function reconcileVerificationProfilePaths(): Promise<number> {
 
 export function computeVerificationCommandSha256(
   profile: Pick<VerificationProfileSnapshot, 'profileSha256'>,
-  command: Pick<VerificationCommand, 'name' | 'command' | 'required' | 'timeout'>,
+  command: Pick<
+    VerificationCommand,
+    'name' | 'command' | 'required' | 'timeout'
+  >,
   index: number
 ): string {
   return sha256(
@@ -244,7 +286,9 @@ function resultCore(result: VerificationResult): Record<string, unknown> {
   }
 }
 
-export function computeVerificationResultSha256(result: VerificationResult): string {
+export function computeVerificationResultSha256(
+  result: VerificationResult
+): string {
   return sha256(canonicalJson(resultCore(result)))
 }
 
@@ -263,7 +307,13 @@ export function bindBaselineVerificationResults(
       profileVersion: profile.version,
       commandSha256: command
         ? computeVerificationCommandSha256(profile, command, index)
-        : sha256(canonicalJson({ profileSha256: profile.profileSha256, index, command: result.command })),
+        : sha256(
+            canonicalJson({
+              profileSha256: profile.profileSha256,
+              index,
+              command: result.command
+            })
+          ),
       baseCommit,
       workspaceSnapshotId
     }
@@ -272,7 +322,9 @@ export function bindBaselineVerificationResults(
   })
 }
 
-function baselineEvidence(result: VerificationResult | undefined): VerificationBaselineEvidence | undefined {
+function baselineEvidence(
+  result: VerificationResult | undefined
+): VerificationBaselineEvidence | undefined {
   if (
     !result ||
     !result.profileSha256 ||
@@ -307,7 +359,8 @@ function classifyFailure(
   // Verification commands are non-interactive by contract. A no-progress timeout is the
   // observable evidence that a command is waiting for input (or otherwise making no progress);
   // an explicit AbortSignal instead means the control plane cancelled the process.
-  if (current.failureKind === 'no_progress_timeout') return 'interactive_blocked'
+  if (current.failureKind === 'no_progress_timeout')
+    return 'interactive_blocked'
   if (
     current.failureKind &&
     [
@@ -338,13 +391,13 @@ function hasExactBaselineBinding(
 ): boolean {
   return Boolean(
     baseline &&
-      baseline.profileSha256 === current.profileSha256 &&
-      baseline.profileVersion === current.profileVersion &&
-      baseline.commandSha256 === current.commandSha256 &&
-      baseline.baseCommit === current.baseCommit &&
-      /^sha256:[a-f0-9]{64}$/.test(baseline.workspaceSnapshotId) &&
-      /^[a-f0-9]{64}$/.test(baseline.outputSha256) &&
-      /^[a-f0-9]{64}$/.test(baseline.resultSha256)
+    baseline.profileSha256 === current.profileSha256 &&
+    baseline.profileVersion === current.profileVersion &&
+    baseline.commandSha256 === current.commandSha256 &&
+    baseline.baseCommit === current.baseCommit &&
+    /^sha256:[a-f0-9]{64}$/.test(baseline.workspaceSnapshotId) &&
+    /^[a-f0-9]{64}$/.test(baseline.outputSha256) &&
+    /^[a-f0-9]{64}$/.test(baseline.resultSha256)
   )
 }
 
@@ -374,22 +427,33 @@ export function compareVerificationResults(
     executionVersion: number
   }
 ): VerificationResult[] {
-  const sourceResults = results.filter(result => result.name !== 'verification baseline binding')
+  const sourceResults = results.filter(
+    (result) => result.name !== 'verification baseline binding'
+  )
   const exactBaseline = Boolean(
     baseline &&
-      baseline.baseCommit === context.baseCommit &&
-      baseline.profile.profileSha256 === profile.profileSha256 &&
-      baseline.profile.version === profile.version &&
-      baseline.evidenceSha256 === computeVerificationBaselineSha256(baseline)
+    baseline.baseCommit === context.baseCommit &&
+    baseline.profile.profileSha256 === profile.profileSha256 &&
+    baseline.profile.version === profile.version &&
+    baseline.evidenceSha256 === computeVerificationBaselineSha256(baseline)
   )
   const baselineByCommand = new Map(
-    (exactBaseline ? baseline?.results : [])?.map(result => [result.commandSha256, result]) ?? []
+    (exactBaseline ? baseline?.results : [])?.map((result) => [
+      result.commandSha256,
+      result
+    ]) ?? []
   )
   const compared = sourceResults.map((result, index) => {
     const command = profile.commands[index]
     const commandSha256 = command
       ? computeVerificationCommandSha256(profile, command, index)
-      : sha256(canonicalJson({ profileSha256: profile.profileSha256, index, command: result.command }))
+      : sha256(
+          canonicalJson({
+            profileSha256: profile.profileSha256,
+            index,
+            command: result.command
+          })
+        )
     const baseline = baselineEvidence(baselineByCommand.get(commandSha256))
     const bound: VerificationResult = {
       ...result,
@@ -403,7 +467,11 @@ export function compareVerificationResults(
       baseline
     }
     bound.resultSha256 = computeVerificationResultSha256(bound)
-    bound.classification = classifyFailure(bound, baseline, exactBaseline && hasExactBaselineBinding(bound, baseline))
+    bound.classification = classifyFailure(
+      bound,
+      baseline,
+      exactBaseline && hasExactBaselineBinding(bound, baseline)
+    )
     bound.comparisonSha256 = sha256(canonicalJson(comparisonCore(bound)))
     return bound
   })
@@ -437,7 +505,9 @@ export function compareVerificationResults(
   return compared
 }
 
-export function verifyVerificationComparison(result: VerificationResult): boolean {
+export function verifyVerificationComparison(
+  result: VerificationResult
+): boolean {
   if (!result.classification || !result.comparisonSha256) return false
   if (
     !/^[a-f0-9]{64}$/.test(result.profileSha256 || '') ||
@@ -447,9 +517,11 @@ export function verifyVerificationComparison(result: VerificationResult): boolea
     !/^sha256:[a-f0-9]{64}$/.test(result.workspaceSnapshotId || '') ||
     !Number.isSafeInteger(result.executionVersion) ||
     Number(result.executionVersion) < 1
-  ) return false
+  )
+    return false
   if (result.outputSha256 !== sha256(result.output)) return false
-  if (result.resultSha256 !== computeVerificationResultSha256(result)) return false
+  if (result.resultSha256 !== computeVerificationResultSha256(result))
+    return false
   const expectedClassification = classifyFailure(
     result,
     result.baseline,
@@ -537,7 +609,7 @@ export async function listTaskVerificationBaselines(
      FROM verification_baselines WHERE task_id = ? ORDER BY id ASC`,
     [taskId]
   )
-  return rows.map(row => ({
+  return rows.map((row) => ({
     taskId: String(row.task_id),
     runId: String(row.run_id),
     projectPath: row.project_path,

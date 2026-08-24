@@ -1,12 +1,15 @@
 import { existsSync, readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { parseArgvCommand } from '../utils/command-parser.js'
+import { getChildEnvironmentNameValidationError } from './child-environment-policy.js'
 
 export interface VerificationCommand {
   name: string
   command: string
   required: boolean
   timeout: number
+  /** Exact non-sensitive manager variables this project command may inherit. Default: none. */
+  envAllowlist?: string[]
 }
 
 export interface VerificationProfile {
@@ -49,6 +52,27 @@ export function getVerificationCommandsValidationError(value: unknown): string |
     if (command.required !== undefined && typeof command.required !== 'boolean') {
       return 'Command required must be boolean'
     }
+    if (command.envAllowlist !== undefined) {
+      if (!Array.isArray(command.envAllowlist)) {
+        return 'Command envAllowlist must be an array'
+      }
+      if (command.envAllowlist.length > 20) {
+        return 'Command envAllowlist must contain at most 20 entries'
+      }
+      const seen = new Set<string>()
+      for (const name of command.envAllowlist) {
+        if (typeof name !== 'string') {
+          return 'Command envAllowlist entries must be strings'
+        }
+        const normalized = name.trim().toUpperCase()
+        const validationError = getChildEnvironmentNameValidationError(name.trim())
+        if (validationError) return validationError
+        if (seen.has(normalized)) {
+          return `Command envAllowlist must not contain duplicate names: ${name}`
+        }
+        seen.add(normalized)
+      }
+    }
     try {
       parseArgvCommand(command.command)
     } catch (error: unknown) {
@@ -62,17 +86,23 @@ export function getVerificationCommandsValidationError(value: unknown): string |
 export function normalizeVerificationCommands(value: unknown): VerificationCommand[] {
   const validationError = getVerificationCommandsValidationError(value)
   if (validationError) throw new Error(`Verification profile commands are invalid: ${validationError}`)
-  return (value as Array<Record<string, unknown>>).map(command => ({
-    name: String(command.name).trim(),
-    command: String(command.command).trim(),
-    required: command.required !== false,
-    timeout: command.timeout === undefined ? 120000 : Number(command.timeout)
-  }))
+  return (value as Array<Record<string, unknown>>).map(command => {
+    const envAllowlist = Array.isArray(command.envAllowlist)
+      ? command.envAllowlist.map(name => String(name).trim())
+      : []
+    return {
+      name: String(command.name).trim(),
+      command: String(command.command).trim(),
+      required: command.required !== false,
+      timeout: command.timeout === undefined ? 120000 : Number(command.timeout),
+      ...(envAllowlist.length > 0 ? { envAllowlist } : {})
+    }
+  })
 }
 
 function addUniqueCommand(
   commands: VerificationCommand[],
-  command: Omit<VerificationCommand, 'required'>
+  command: Omit<VerificationCommand, 'required' | 'envAllowlist'>
 ): void {
   if (commands.some(existing => existing.command === command.command)) return
   commands.push({ ...command, required: true })

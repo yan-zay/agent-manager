@@ -1,9 +1,7 @@
 import { createHash } from 'crypto'
 import { query, queryOne, withTransaction, type DbClient } from '../db.js'
 import type { TaskPathPolicy } from '../types/session.js'
-import {
-  resolveVerificationProfileWithClient
-} from './verification-baseline-service.js'
+import { resolveVerificationProfileWithClient } from './verification-baseline-service.js'
 import { getRuntimeResourceLimits } from './resource-governor.js'
 
 export interface RiskPolicyDefinition {
@@ -172,7 +170,11 @@ function parseJson<T>(value: string | T): T {
 }
 
 function normalizePath(value: string): string {
-  return value.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/{2,}/g, '/')
+  return value
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/\/{2,}/g, '/')
 }
 
 function globRegex(pattern: string): RegExp {
@@ -198,13 +200,18 @@ function fixedPrefix(pattern: string): string {
   return normalizePath(pattern).split(/[*?]/, 1)[0].replace(/\/$/, '')
 }
 
-function patternsMayIntersect(expected: string, protectedPattern: string): boolean {
+function patternsMayIntersect(
+  expected: string,
+  protectedPattern: string
+): boolean {
   const expectedNormalized = normalizePath(expected)
   const protectedNormalized = normalizePath(protectedPattern)
-  if (!/[*?]/.test(expectedNormalized)) return matches(protectedNormalized, expectedNormalized)
+  if (!/[*?]/.test(expectedNormalized))
+    return matches(protectedNormalized, expectedNormalized)
   const expectedPrefix = fixedPrefix(expectedNormalized)
   const protectedPrefix = fixedPrefix(protectedNormalized)
-  if (!expectedPrefix || !protectedPrefix || expectedNormalized === '**') return true
+  if (!expectedPrefix || !protectedPrefix || expectedNormalized === '**')
+    return true
   return (
     protectedPrefix === expectedPrefix ||
     protectedPrefix.startsWith(`${expectedPrefix}/`) ||
@@ -212,21 +219,25 @@ function patternsMayIntersect(expected: string, protectedPattern: string): boole
   )
 }
 
-function patternIsWithinAllowedScope(expected: string, allowed: string): boolean {
+function patternIsWithinAllowedScope(
+  expected: string,
+  allowed: string
+): boolean {
   const expectedNormalized = normalizePath(expected)
   const allowedNormalized = normalizePath(allowed)
   if (expectedNormalized === allowedNormalized) return true
-  if (!/[*?]/.test(expectedNormalized)) return matches(allowedNormalized, expectedNormalized)
+  if (!/[*?]/.test(expectedNormalized))
+    return matches(allowedNormalized, expectedNormalized)
   const allowedPrefix = fixedPrefix(allowedNormalized)
   const expectedPrefix = fixedPrefix(expectedNormalized)
   return Boolean(
     allowedPrefix &&
-      expectedPrefix.startsWith(`${allowedPrefix}/`) &&
-      allowedNormalized.endsWith('/**')
+    expectedPrefix.startsWith(`${allowedPrefix}/`) &&
+    allowedNormalized.endsWith('/**')
   )
 }
 
-function validationError(policy: unknown): string | null {
+export function getRiskPolicyValidationError(policy: unknown): string | null {
   if (!policy || typeof policy !== 'object' || Array.isArray(policy)) {
     return 'policy must be an object'
   }
@@ -241,7 +252,7 @@ function validationError(policy: unknown): string | null {
       !Array.isArray(values) ||
       values.length > 200 ||
       values.some(
-        value =>
+        (value) =>
           typeof value !== 'string' ||
           !value.trim() ||
           value.length > 500 ||
@@ -274,7 +285,8 @@ function validationError(policy: unknown): string | null {
     'maxWallClockMs',
     'maxArtifactBytes'
   ]) {
-    if (!Number.isSafeInteger(candidate[name])) return `${name} must be a safe integer`
+    if (!Number.isSafeInteger(candidate[name]))
+      return `${name} must be a safe integer`
   }
   return null
 }
@@ -286,57 +298,77 @@ export function evaluateRiskPolicy(
   const high: string[] = []
   const medium: string[] = []
   const policy = stored.policy
-  const repository = input.repositoryPath ? normalizePath(input.repositoryPath) : ''
+  const repository = input.repositoryPath
+    ? normalizePath(input.repositoryPath)
+    : ''
 
   if (!repository) high.push('未绑定可验证的 Git 仓库')
-  if (repository && policy.repositoryDeny.some(pattern => matches(pattern, repository))) {
+  if (
+    repository &&
+    policy.repositoryDeny.some((pattern) => matches(pattern, repository))
+  ) {
     high.push('仓库命中禁止直接执行规则')
   }
   if (
     repository &&
     policy.repositoryAllow.length > 0 &&
-    !policy.repositoryAllow.some(pattern => matches(pattern, repository))
+    !policy.repositoryAllow.some((pattern) => matches(pattern, repository))
   ) {
     high.push('仓库不在直接执行允许列表')
   }
   if (policy.requireScopedPaths && input.pathPolicy.allow.length === 0) {
     high.push('未配置非空 allow 路径，实际写入范围不受约束')
   }
-  if (policy.requireScopedPaths && input.riskContext.expectedPaths.length === 0) {
+  if (
+    policy.requireScopedPaths &&
+    input.riskContext.expectedPaths.length === 0
+  ) {
     high.push('未声明预期变更路径，无法评估直接执行作用域')
   }
   const expectedOutsideAllow = input.riskContext.expectedPaths.filter(
-    expected =>
+    (expected) =>
       input.pathPolicy.allow.length > 0 &&
-      !input.pathPolicy.allow.some(allowed => patternIsWithinAllowedScope(expected, allowed))
+      !input.pathPolicy.allow.some((allowed) =>
+        patternIsWithinAllowedScope(expected, allowed)
+      )
   )
   if (expectedOutsideAllow.length > 0) {
-    high.push(`预期变更路径不在强制 allow 作用域内：${expectedOutsideAllow.join(', ')}`)
+    high.push(
+      `预期变更路径不在强制 allow 作用域内：${expectedOutsideAllow.join(', ')}`
+    )
   }
   const activeProtectedPaths = policy.protectedPaths.filter(
-    protectedPattern =>
+    (protectedPattern) =>
       !input.pathPolicy.deny.some(
-        denied => normalizePath(denied) === normalizePath(protectedPattern)
+        (denied) => normalizePath(denied) === normalizePath(protectedPattern)
       )
   )
   const enforcedScopes = [
     ...new Set([...input.pathPolicy.allow, ...input.riskContext.expectedPaths])
   ]
-  const protectedMatches = enforcedScopes.filter(scope =>
-    activeProtectedPaths.some(protectedPattern => patternsMayIntersect(scope, protectedPattern))
+  const protectedMatches = enforcedScopes.filter((scope) =>
+    activeProtectedPaths.some((protectedPattern) =>
+      patternsMayIntersect(scope, protectedPattern)
+    )
   )
   if (protectedMatches.length > 0) {
     high.push(`预期变更路径覆盖受保护区域：${protectedMatches.join(', ')}`)
   }
-  const deniedExpected = input.riskContext.expectedPaths.filter(expected =>
-    input.pathPolicy.deny.some(deny => patternIsWithinAllowedScope(expected, deny))
+  const deniedExpected = input.riskContext.expectedPaths.filter((expected) =>
+    input.pathPolicy.deny.some((deny) =>
+      patternIsWithinAllowedScope(expected, deny)
+    )
   )
-  if (deniedExpected.length > 0) high.push(`预期变更与 deny 路径冲突：${deniedExpected.join(', ')}`)
+  if (deniedExpected.length > 0)
+    high.push(`预期变更与 deny 路径冲突：${deniedExpected.join(', ')}`)
   if (input.riskContext.expectedChangedFiles > policy.maxDirectChangedFiles) {
     high.push(
       `预计变更 ${input.riskContext.expectedChangedFiles} 个文件，超过直接执行上限 ${policy.maxDirectChangedFiles}`
     )
-  } else if (input.riskContext.expectedChangedFiles > policy.maxDirectChangedFiles * 0.7) {
+  } else if (
+    input.riskContext.expectedChangedFiles >
+    policy.maxDirectChangedFiles * 0.7
+  ) {
     medium.push('预计变更文件数接近直接执行上限')
   }
   if (input.riskContext.expectedChangedBytes > policy.maxDirectChangedBytes) {
@@ -348,12 +380,23 @@ export function evaluateRiskPolicy(
   if (policy.disallowVerificationWaiver && input.hasVerificationWaiver) {
     high.push('验证豁免任务不得直接执行')
   }
-  if (input.budget.estimatedCostUsd > policy.maxEstimatedCostUsd) high.push('预估费用预算超过直接执行上限')
-  if (input.budget.wallClockMs > policy.maxWallClockMs) high.push('运行时长预算超过直接执行上限')
-  if (input.budget.artifactBytes > policy.maxArtifactBytes) high.push('artifact 预算超过直接执行上限')
+  if (input.budget.estimatedCostUsd > policy.maxEstimatedCostUsd)
+    high.push('预估费用预算超过直接执行上限')
+  if (input.budget.wallClockMs > policy.maxWallClockMs)
+    high.push('运行时长预算超过直接执行上限')
+  if (input.budget.artifactBytes > policy.maxArtifactBytes)
+    high.push('artifact 预算超过直接执行上限')
 
-  const riskLevel: RiskPolicyDecision['riskLevel'] = high.length ? 'high' : medium.length ? 'medium' : 'low'
-  const reasons = high.length ? high : medium.length ? medium : ['未命中高风险策略，直接执行仍需用户逐任务确认']
+  const riskLevel: RiskPolicyDecision['riskLevel'] = high.length
+    ? 'high'
+    : medium.length
+      ? 'medium'
+      : 'low'
+  const reasons = high.length
+    ? high
+    : medium.length
+      ? medium
+      : ['未命中高风险策略，直接执行仍需用户逐任务确认']
   return {
     policyVersion: stored.version,
     policySha256: stored.policySha256,
@@ -371,10 +414,15 @@ export function normalizeTaskRiskContext(value: unknown): TaskRiskContext {
     throw new Error('riskContext must be an object')
   }
   const record = value as Record<string, unknown>
-  if (!Array.isArray(record.expectedPaths) || record.expectedPaths.length > 100) {
-    throw new Error('riskContext.expectedPaths must contain at most 100 repository-relative patterns')
+  if (
+    !Array.isArray(record.expectedPaths) ||
+    record.expectedPaths.length > 100
+  ) {
+    throw new Error(
+      'riskContext.expectedPaths must contain at most 100 repository-relative patterns'
+    )
   }
-  const expectedPaths = record.expectedPaths.map(path => {
+  const expectedPaths = record.expectedPaths.map((path) => {
     if (typeof path !== 'string' || !path.trim() || path.length > 500) {
       throw new Error('riskContext.expectedPaths contains an invalid pattern')
     }
@@ -385,7 +433,9 @@ export function normalizeTaskRiskContext(value: unknown): TaskRiskContext {
       normalized.split('/').includes('..') ||
       normalized.includes('\0')
     ) {
-      throw new Error('riskContext.expectedPaths must be repository-relative and cannot contain ..')
+      throw new Error(
+        'riskContext.expectedPaths must be repository-relative and cannot contain ..'
+      )
     }
     return normalized
   })
@@ -396,21 +446,29 @@ export function normalizeTaskRiskContext(value: unknown): TaskRiskContext {
     expectedChangedFiles < 0 ||
     expectedChangedFiles > 1_000_000
   ) {
-    throw new Error('riskContext.expectedChangedFiles must be an integer between 0 and 1000000')
+    throw new Error(
+      'riskContext.expectedChangedFiles must be an integer between 0 and 1000000'
+    )
   }
   if (
     !Number.isSafeInteger(expectedChangedBytes) ||
     expectedChangedBytes < 0 ||
     expectedChangedBytes > 10 * 1024 ** 4
   ) {
-    throw new Error('riskContext.expectedChangedBytes is outside the supported range')
+    throw new Error(
+      'riskContext.expectedChangedBytes is outside the supported range'
+    )
   }
-  return { expectedPaths: [...new Set(expectedPaths)], expectedChangedFiles, expectedChangedBytes }
+  return {
+    expectedPaths: [...new Set(expectedPaths)],
+    expectedChangedFiles,
+    expectedChangedBytes
+  }
 }
 
 function toPolicy(row: PolicyRow): StoredRiskPolicy {
   const policy = parseJson(row.policy_json)
-  const invalid = validationError(policy)
+  const invalid = getRiskPolicyValidationError(policy)
   if (invalid) throw new Error(`Persisted risk policy is invalid: ${invalid}`)
   if (sha256Json(policy) !== row.policy_sha256) {
     throw new Error('Persisted risk policy hash does not match its contents')
@@ -430,7 +488,7 @@ export async function getActiveRiskPolicy(): Promise<StoredRiskPolicy> {
     'SELECT * FROM risk_policy_versions WHERE active = 1 ORDER BY version DESC LIMIT 1'
   )
   if (existing) return toPolicy(existing)
-  return withTransaction(async client => {
+  return withTransaction(async (client) => {
     const locked = await client.queryOne<PolicyRow>(
       'SELECT * FROM risk_policy_versions WHERE active = 1 ORDER BY version DESC LIMIT 1 FOR UPDATE'
     )
@@ -460,19 +518,41 @@ export async function saveRiskPolicy(
   policy: RiskPolicyDefinition,
   actor: string
 ): Promise<StoredRiskPolicy> {
-  const invalid = validationError(policy)
+  const invalid = getRiskPolicyValidationError(policy)
   if (invalid) throw new Error(invalid)
-  return withTransaction(async client => {
+  return withTransaction(async (client) => {
+    const activationTargetSha256 = createHash('sha256')
+      .update('risk-policy', 'utf8')
+      .digest('hex')
+    // Use the same target lock order as pack activation. This prevents an authorized direct save
+    // from crossing a pack commit and leaving both the resource and activation claiming victory.
+    await client.query(
+      `SELECT id FROM governance_pack_activations
+        WHERE target_kind = 'global' AND target_key_sha256 = ?
+          AND target_key = 'risk-policy' AND active = 1 FOR UPDATE`,
+      [activationTargetSha256]
+    )
     const max = await client.queryOne<{ next_version: string | number }>(
       'SELECT COALESCE(MAX(version), 0) + 1 AS next_version FROM risk_policy_versions FOR UPDATE'
     )
     const version = Number(max?.next_version || 1)
     const hash = sha256Json(policy)
-    await client.execute('UPDATE risk_policy_versions SET active = 0 WHERE active = 1')
+    await client.execute(
+      'UPDATE risk_policy_versions SET active = 0 WHERE active = 1'
+    )
     const result = await client.execute(
       `INSERT INTO risk_policy_versions
        (version, policy_json, policy_sha256, active, created_by) VALUES (?, ?, ?, 1, ?)`,
       [version, canonicalJson(policy), hash, actor]
+    )
+    // A direct local policy save supersedes, but never deletes, the pack activation audit. Keep
+    // this in the same transaction so `active` cannot claim a pack still owns a changed gate.
+    await client.execute(
+      `UPDATE governance_pack_activations
+          SET active = 0, superseded_at = UTC_TIMESTAMP(3)
+        WHERE target_kind = 'global' AND target_key_sha256 = ?
+          AND target_key = 'risk-policy' AND active = 1`,
+      [activationTargetSha256]
     )
     return {
       id: String(result.insertId),
@@ -566,11 +646,15 @@ export async function enforceDirectExecutionPolicyWithClient(
       )
       if (legacyGrant) return undefined
     }
-    throw new DirectExecutionPolicyDeniedError(0, ['任务缺少可复算的版本化风险策略证据'])
+    throw new DirectExecutionPolicyDeniedError(0, [
+      '任务缺少可复算的版本化风险策略证据'
+    ])
   }
   const input = parseJson<RiskPolicyInput>(inputRow.inputs)
   if (sha256Json(input) !== inputRow.input_sha256) {
-    throw new DirectExecutionPolicyDeniedError(0, ['任务风险策略输入证据已损坏，无法复算'])
+    throw new DirectExecutionPolicyDeniedError(0, [
+      '任务风险策略输入证据已损坏，无法复算'
+    ])
   }
   let pathPolicy: TaskPathPolicy
   try {
@@ -580,14 +664,19 @@ export async function enforceDirectExecutionPolicyWithClient(
     if (
       !Array.isArray(pathPolicy.allow) ||
       !Array.isArray(pathPolicy.deny) ||
-      [...pathPolicy.allow, ...pathPolicy.deny].some(value => typeof value !== 'string')
+      [...pathPolicy.allow, ...pathPolicy.deny].some(
+        (value) => typeof value !== 'string'
+      )
     ) {
       throw new Error('invalid path policy')
     }
   } catch {
-    throw new DirectExecutionPolicyDeniedError(0, ['任务当前路径策略已损坏，无法复算'])
+    throw new DirectExecutionPolicyDeniedError(0, [
+      '任务当前路径策略已损坏，无法复算'
+    ])
   }
-  const repositoryPath = taskRow.source_project_path || taskRow.project_path || undefined
+  const repositoryPath =
+    taskRow.source_project_path || taskRow.project_path || undefined
   let verificationCommandCount = 0
   if (repositoryPath) {
     try {
@@ -597,10 +686,12 @@ export async function enforceDirectExecutionPolicyWithClient(
         taskRow.project_path || repositoryPath
       )
       verificationCommandCount = profile.commands.filter(
-        command => command.required !== false
+        (command) => command.required !== false
       ).length
     } catch {
-      throw new DirectExecutionPolicyDeniedError(0, ['任务当前 Verification Profile 已损坏，无法复算'])
+      throw new DirectExecutionPolicyDeniedError(0, [
+        '任务当前 Verification Profile 已损坏，无法复算'
+      ])
     }
   }
   const budgetRow = await client.queryOne<{
@@ -640,17 +731,22 @@ export async function enforceDirectExecutionPolicyWithClient(
     requestId
   )
   if (!decision.directExecutionAllowed) {
-    throw new DirectExecutionPolicyDeniedError(decision.policyVersion, decision.reasons)
+    throw new DirectExecutionPolicyDeniedError(
+      decision.policyVersion,
+      decision.reasons
+    )
   }
   return decision
 }
 
-export async function listTaskPolicyDecisions(taskId: string): Promise<Array<Record<string, unknown>>> {
+export async function listTaskPolicyDecisions(
+  taskId: string
+): Promise<Array<Record<string, unknown>>> {
   const rows = await query<Record<string, unknown> & { id: string | number }>(
     'SELECT * FROM task_policy_decisions WHERE task_id = ? ORDER BY id ASC',
     [taskId]
   )
-  return rows.map(row => ({ ...row, id: String(row.id) }))
+  return rows.map((row) => ({ ...row, id: String(row.id) }))
 }
 
 /**
@@ -671,22 +767,24 @@ export async function evaluateObservedDirectExecutionRisk(input: {
     input.changedBytes < 0 ||
     !Number.isSafeInteger(input.verificationCommandCount) ||
     input.verificationCommandCount < 0 ||
-    !input.changedPaths.every(path => typeof path === 'string')
+    !input.changedPaths.every((path) => typeof path === 'string')
   ) {
     throw new Error('Observed workspace risk evidence is invalid')
   }
-  return withTransaction(async client => {
-    const task = await client.queryOne<{ auto_execute: string | number | boolean }>(
-      'SELECT auto_execute FROM tasks WHERE id = ? FOR UPDATE',
-      [input.taskId]
-    )
+  return withTransaction(async (client) => {
+    const task = await client.queryOne<{
+      auto_execute: string | number | boolean
+    }>('SELECT auto_execute FROM tasks WHERE id = ? FOR UPDATE', [input.taskId])
     if (!task) throw new Error(`Task ${input.taskId} not found`)
     if (!Number(task.auto_execute)) return null
     const [policyRow, latest] = await Promise.all([
       client.queryOne<PolicyRow>(
         'SELECT * FROM risk_policy_versions WHERE active = 1 ORDER BY version DESC LIMIT 1 FOR UPDATE'
       ),
-      client.queryOne<{ inputs: string | RiskPolicyInput; input_sha256: string }>(
+      client.queryOne<{
+        inputs: string | RiskPolicyInput
+        input_sha256: string
+      }>(
         `SELECT inputs, input_sha256 FROM task_policy_decisions
          WHERE task_id = ? AND stage IN ('creation', 'pre_execution')
          ORDER BY id DESC LIMIT 1 FOR UPDATE`,
@@ -694,17 +792,22 @@ export async function evaluateObservedDirectExecutionRisk(input: {
       )
     ])
     if (!policyRow || !latest) {
-      throw new DirectExecutionPolicyDeniedError(0, ['任务缺少可复算的版本化风险策略证据'])
+      throw new DirectExecutionPolicyDeniedError(0, [
+        '任务缺少可复算的版本化风险策略证据'
+      ])
     }
     const persisted = parseJson<RiskPolicyInput>(latest.inputs)
     if (sha256Json(persisted) !== latest.input_sha256) {
-      throw new DirectExecutionPolicyDeniedError(0, ['任务风险策略输入证据已损坏，无法复算'])
+      throw new DirectExecutionPolicyDeniedError(0, [
+        '任务风险策略输入证据已损坏，无法复算'
+      ])
     }
     const decision = evaluateRiskPolicy(toPolicy(policyRow), {
       ...persisted,
       riskContext: {
         expectedPaths: [...new Set(input.changedPaths.map(normalizePath))],
-        expectedChangedFiles: new Set(input.changedPaths.map(normalizePath)).size,
+        expectedChangedFiles: new Set(input.changedPaths.map(normalizePath))
+          .size,
         expectedChangedBytes: input.changedBytes
       },
       verificationCommandCount: input.verificationCommandCount,
@@ -729,37 +832,65 @@ function sanitizeString(value: unknown, max: number): string | undefined {
 }
 
 export function sanitizeTaskTemplate(value: unknown): TaskTemplatePayload {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('template must be an object')
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('template must be an object')
   const input = value as Record<string, unknown>
   const requirement = sanitizeString(input.requirement, 100_000)
   if (!requirement) throw new Error('template.requirement is required')
   const pathPolicy = input.pathPolicy as TaskPathPolicy | undefined
   const riskContext = input.riskContext as TaskRiskContext | undefined
-  const workspaceMode = input.workspaceMode === 'worktree' ? 'worktree' : 'strict_branch'
+  const workspaceMode =
+    input.workspaceMode === 'worktree' ? 'worktree' : 'strict_branch'
   const safe: TaskTemplatePayload = {
     requirement,
     workspaceMode,
-    ...(sanitizeString(input.name, 200) ? { name: sanitizeString(input.name, 200) } : {}),
-    ...(sanitizeString(input.description, 20_000) ? { description: sanitizeString(input.description, 20_000) } : {}),
-    ...(sanitizeString(input.projectName, 200) ? { projectName: sanitizeString(input.projectName, 200) } : {}),
-    ...(sanitizeString(input.projectPath, 2000) ? { projectPath: sanitizeString(input.projectPath, 2000) } : {}),
-    ...(sanitizeString(input.branch, 255) ? { branch: sanitizeString(input.branch, 255) } : {}),
+    ...(sanitizeString(input.name, 200)
+      ? { name: sanitizeString(input.name, 200) }
+      : {}),
+    ...(sanitizeString(input.description, 20_000)
+      ? { description: sanitizeString(input.description, 20_000) }
+      : {}),
+    ...(sanitizeString(input.projectName, 200)
+      ? { projectName: sanitizeString(input.projectName, 200) }
+      : {}),
+    ...(sanitizeString(input.projectPath, 2000)
+      ? { projectPath: sanitizeString(input.projectPath, 2000) }
+      : {}),
+    ...(sanitizeString(input.branch, 255)
+      ? { branch: sanitizeString(input.branch, 255) }
+      : {}),
     ultracode: input.ultracode === true,
     workflow: input.workflow === true
   }
   if (pathPolicy) {
     safe.pathPolicy = {
-      allow: Array.isArray(pathPolicy.allow) ? pathPolicy.allow.filter(item => typeof item === 'string').slice(0, 50) : [],
-      deny: Array.isArray(pathPolicy.deny) ? pathPolicy.deny.filter(item => typeof item === 'string').slice(0, 50) : []
+      allow: Array.isArray(pathPolicy.allow)
+        ? pathPolicy.allow
+            .filter((item) => typeof item === 'string')
+            .slice(0, 50)
+        : [],
+      deny: Array.isArray(pathPolicy.deny)
+        ? pathPolicy.deny
+            .filter((item) => typeof item === 'string')
+            .slice(0, 50)
+        : []
     }
   }
   if (riskContext) {
     safe.riskContext = {
       expectedPaths: Array.isArray(riskContext.expectedPaths)
-        ? riskContext.expectedPaths.filter(item => typeof item === 'string').slice(0, 100)
+        ? riskContext.expectedPaths
+            .filter((item) => typeof item === 'string')
+            .slice(0, 100)
         : [],
-      expectedChangedFiles: Math.max(0, Math.floor(Number(riskContext.expectedChangedFiles) || 0)),
-      expectedChangedBytes: Math.max(0, Math.floor(Number(riskContext.expectedChangedBytes) || 0))
+      expectedChangedFiles: Math.max(
+        0,
+        Math.floor(Number(riskContext.expectedChangedFiles) || 0)
+      ),
+      expectedChangedBytes: Math.max(
+        0,
+        Math.floor(Number(riskContext.expectedChangedBytes) || 0)
+      )
     }
   }
   // autoExecute, directExecutionRiskAccepted and verificationWaiver are intentionally never copied.
@@ -781,15 +912,22 @@ function toTemplate(row: TemplateRow): TaskTemplateRecord {
   }
 }
 
-export async function listTaskTemplates(includeDisabled = false): Promise<TaskTemplateRecord[]> {
+export async function listTaskTemplates(
+  includeDisabled = false
+): Promise<TaskTemplateRecord[]> {
   const rows = await query<TemplateRow>(
     `SELECT * FROM task_templates ${includeDisabled ? '' : 'WHERE enabled = 1'} ORDER BY built_in DESC, name ASC`
   )
   return rows.map(toTemplate)
 }
 
-export async function getTaskTemplate(id: string): Promise<TaskTemplateRecord | null> {
-  const row = await queryOne<TemplateRow>('SELECT * FROM task_templates WHERE id = ?', [id])
+export async function getTaskTemplate(
+  id: string
+): Promise<TaskTemplateRecord | null> {
+  const row = await queryOne<TemplateRow>(
+    'SELECT * FROM task_templates WHERE id = ?',
+    [id]
+  )
   return row ? toTemplate(row) : null
 }
 
@@ -802,11 +940,16 @@ export async function createTaskTemplate(input: {
   const name = sanitizeString(input.name, 160)
   if (!name) throw new Error('template name is required')
   const template = sanitizeTaskTemplate(input.template)
-  const result = await withTransaction(async client => {
+  const result = await withTransaction(async (client) => {
     const created = await client.execute(
       `INSERT INTO task_templates (name, description, template_json, created_by)
        VALUES (?, ?, ?, ?)`,
-      [name, sanitizeString(input.description, 10_000) || null, canonicalJson(template), input.actor]
+      [
+        name,
+        sanitizeString(input.description, 10_000) || null,
+        canonicalJson(template),
+        input.actor
+      ]
     )
     return created.insertId
   })
@@ -835,13 +978,17 @@ export async function getTaskTemplateMetrics(): Promise<{
        SUM(CASE WHEN template_id IS NULL AND creation_duration_ms IS NOT NULL THEN 1 ELSE 0 END) AS manual_samples
      FROM task_creation_metrics`
   )
-  const templatedAverageMs = row?.templated_average_ms == null ? null : Number(row.templated_average_ms)
-  const manualAverageMs = row?.manual_average_ms == null ? null : Number(row.manual_average_ms)
+  const templatedAverageMs =
+    row?.templated_average_ms == null ? null : Number(row.templated_average_ms)
+  const manualAverageMs =
+    row?.manual_average_ms == null ? null : Number(row.manual_average_ms)
   return {
     templatedAverageMs,
     manualAverageMs,
     reductionRate:
-      templatedAverageMs !== null && manualAverageMs !== null && manualAverageMs > 0
+      templatedAverageMs !== null &&
+      manualAverageMs !== null &&
+      manualAverageMs > 0
         ? Math.max(0, 1 - templatedAverageMs / manualAverageMs)
         : null,
     templatedSamples: Number(row?.templated_samples || 0),

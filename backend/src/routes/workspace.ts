@@ -23,11 +23,14 @@ import {
   getVerificationCommandsValidationError,
   type VerificationCommand
 } from '../services/verification-profile-service.js'
+import { buildRepositoryToolEnvironment } from '../services/child-environment-policy.js'
 
 export { getVerificationCommandsValidationError } from '../services/verification-profile-service.js'
 
 const execFileAsync = promisify(execFile)
 const router = Router()
+const repositoryToolEnvironment = (): NodeJS.ProcessEnv =>
+  buildRepositoryToolEnvironment()
 
 // ============================================================
 // 工作区管理
@@ -171,6 +174,8 @@ async function getAvailableProjects(search: string = ''): Promise<
             const { stdout } = await execFileAsync('git', ['branch', '--show-current'], {
               cwd: fullPath,
               encoding: 'utf8',
+              windowsHide: true,
+              env: repositoryToolEnvironment()
             })
             currentBranch = String(stdout).trim() || undefined
           } catch {
@@ -215,6 +220,8 @@ async function getGitBranches(projectPath: string): Promise<{
       const { stdout } = await execFileAsync('git', ['branch', '--show-current'], {
         cwd: projectPath,
         encoding: 'utf8',
+        windowsHide: true,
+        env: repositoryToolEnvironment()
       })
       current = String(stdout).trim()
     } catch {
@@ -227,6 +234,8 @@ async function getGitBranches(projectPath: string): Promise<{
       const { stdout } = await execFileAsync('git', ['branch'], {
         cwd: projectPath,
         encoding: 'utf8',
+        windowsHide: true,
+        env: repositoryToolEnvironment()
       })
       local = String(stdout)
         .split('\n')
@@ -242,6 +251,8 @@ async function getGitBranches(projectPath: string): Promise<{
       const { stdout } = await execFileAsync('git', ['branch', '-r'], {
         cwd: projectPath,
         encoding: 'utf8',
+        windowsHide: true,
+        env: repositoryToolEnvironment()
       })
       remote = String(stdout)
         .split('\n')
@@ -314,6 +325,8 @@ async function validateWorkspace(workspacePath: string): Promise<{
         const { stdout } = await execFileAsync('git', ['branch', '--show-current'], {
           cwd: workspacePath,
           encoding: 'utf8',
+          windowsHide: true,
+          env: repositoryToolEnvironment()
         })
         currentBranch = String(stdout).trim() || undefined
       } catch {
@@ -325,6 +338,8 @@ async function validateWorkspace(workspacePath: string): Promise<{
           cwd: workspacePath,
           timeout: 5000,
           encoding: 'utf8',
+          windowsHide: true,
+          env: repositoryToolEnvironment()
         })
         isDirty = String(stdout).trim().length > 0
       } catch {
