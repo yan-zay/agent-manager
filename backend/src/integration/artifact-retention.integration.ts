@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { mkdtemp, rm, utimes } from 'node:fs/promises'
+import { utimes } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import mysql from 'mysql2/promise'
 import { closeDb, execute, initDb, queryOne } from '../db.js'
@@ -18,6 +17,11 @@ import {
   storeWorkspaceArtifactBuffer,
   workspaceArtifactPath
 } from '../services/workspace-artifact-store.js'
+import {
+  createIntegrationFixture,
+  integrationDatabaseName,
+  removeIntegrationFixture
+} from './integration-fixture.js'
 
 function required(name: string): string {
   const value = process.env[name]
@@ -36,15 +40,13 @@ describe('P1 artifact retention and GC', () => {
     const port = Number(required('AI_FACTORY_MYSQL_PORT'))
     const user = required('AI_FACTORY_MYSQL_USER')
     const password = required('AI_FACTORY_MYSQL_PASSWORD')
-    const source = process.env.AI_FACTORY_INTEGRATION_MYSQL_DATABASE || required('AI_FACTORY_MYSQL_DATABASE')
-    database = `${source.slice(0, 55)}_gc_it`
-    if (!/^[A-Za-z0-9_]+_gc_it$/.test(database)) throw new Error('Unsafe GC database')
+    database = integrationDatabaseName('artifact_retention')
     admin = await mysql.createConnection({ host, port, user, password })
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
     await admin.query(
       `CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
     )
-    artifactRoot = await mkdtemp(join(tmpdir(), 'ai-factory-gc-it-'))
+    artifactRoot = await createIntegrationFixture('artifact_retention')
     originalArtifacts = process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
     process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = artifactRoot
     initDb({
@@ -64,7 +66,7 @@ describe('P1 artifact retention and GC', () => {
     await closeDb().catch(() => undefined)
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``).catch(() => undefined)
     await admin.end()
-    await rm(artifactRoot, { recursive: true, force: true })
+    await removeIntegrationFixture(artifactRoot)
     if (originalArtifacts === undefined) delete process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
     else process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = originalArtifacts
   })

@@ -1,6 +1,6 @@
 {
   "format": "ai-factory-trusted-kernel-manifest-v1",
-  "updatedAt": "2026-08-14",
+  "updatedAt": "2026-08-20",
   "policyCoverage": {
     "thresholds": {
       "lines": 90,
@@ -17,7 +17,8 @@
       "backend/src/services/workspace-snapshot-service.ts",
       "backend/src/services/execution-policy-service.ts",
       "backend/src/services/resource-governor.ts",
-      "backend/src/services/task-resource-budget-policy.ts"
+      "backend/src/services/task-resource-budget-policy.ts",
+      "backend/src/services/child-environment-policy.ts"
     ]
   },
   "databaseBoundaries": {
@@ -41,10 +42,12 @@
       "backend/src/services/windows-native-boundaries.ts",
       "backend/src/services/temp-prompt-files.ts",
       "backend/src/services/workspace-capture-service.ts",
+      "backend/src/services/child-environment-policy.ts",
       "backend/src/services/shutdown-sequence.ts"
     ],
     "tests": [
       "backend/src/services/process-supervisor.test.ts",
+      "backend/src/services/child-environment-policy.test.ts",
       "backend/src/services/temp-prompt-files.test.ts",
       "backend/src/services/workspace-capture-service.test.ts"
     ],

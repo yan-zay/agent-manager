@@ -1,4 +1,8 @@
 import mysql from 'mysql2/promise'
+import {
+  cleanupOwnedE2eWorkspaceArtifactsDirectory,
+  prepareE2eWorkspaceArtifactsDirectory
+} from './e2e-environment.js'
 
 async function main(): Promise<void> {
   const database = process.env.AI_FACTORY_E2E_MYSQL_DATABASE
@@ -11,7 +15,9 @@ async function main(): Promise<void> {
   }
 
   if (database === productionDatabase) {
-    throw new Error('Refusing to reset the configured application database for E2E tests')
+    throw new Error(
+      'Refusing to reset the configured application database for E2E tests'
+    )
   }
 
   const host = process.env.AI_FACTORY_MYSQL_HOST
@@ -20,10 +26,26 @@ async function main(): Promise<void> {
   const password = process.env.AI_FACTORY_MYSQL_PASSWORD
 
   if (!host || !Number.isInteger(port) || port <= 0 || !user || !password) {
-    throw new Error('Missing MySQL connection settings required by the E2E server')
+    throw new Error(
+      'Missing MySQL connection settings required by the E2E server'
+    )
   }
 
-  const connection = await mysql.createConnection({ host, port, user, password })
+  const artifactOwnership = await prepareE2eWorkspaceArtifactsDirectory(
+    process.cwd(),
+    database,
+    process.env.AI_FACTORY_E2E_WORKSPACE_ARTIFACTS_DIR || ''
+  )
+  process.once('exit', () => {
+    cleanupOwnedE2eWorkspaceArtifactsDirectory(artifactOwnership)
+  })
+
+  const connection = await mysql.createConnection({
+    host,
+    port,
+    user,
+    password
+  })
 
   try {
     // The validated identifier and mandatory _e2e suffix make this destructive reset explicit.
@@ -36,10 +58,12 @@ async function main(): Promise<void> {
   }
 
   process.env.AI_FACTORY_MYSQL_DATABASE = database
+  process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR =
+    artifactOwnership.artifactsDirectory
   await import('../index.js')
 }
 
-main().catch(error => {
+main().catch((error) => {
   console.error('[E2E] Failed to start isolated backend:', error)
   process.exit(1)
 })

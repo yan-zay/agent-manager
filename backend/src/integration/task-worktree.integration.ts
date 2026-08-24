@@ -1,8 +1,7 @@
 import '../env.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import mysql from 'mysql2/promise'
@@ -22,6 +21,11 @@ import {
   recoverTaskWorktrees,
   WorktreeBudgetExceededError
 } from '../services/task-worktree-service.js'
+import {
+  createIntegrationFixtureSync,
+  integrationDatabaseName,
+  removeIntegrationFixtureSync
+} from './integration-fixture.js'
 
 function required(name: string): string {
   const value = process.env[name]
@@ -57,12 +61,7 @@ describe('P1 optional worktree lifecycle', () => {
     const port = Number(required('AI_FACTORY_MYSQL_PORT'))
     const user = required('AI_FACTORY_MYSQL_USER')
     const password = required('AI_FACTORY_MYSQL_PASSWORD')
-    const source =
-      process.env.AI_FACTORY_INTEGRATION_MYSQL_DATABASE ||
-      required('AI_FACTORY_MYSQL_DATABASE')
-    database = `${source.slice(0, 52)}_worktree_it`
-    if (!/^[A-Za-z0-9_]+_worktree_it$/.test(database))
-      throw new Error('Unsafe integration database')
+    database = integrationDatabaseName('task_worktree')
     admin = await mysql.createConnection({ host, port, user, password })
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
     await admin.query(
@@ -79,7 +78,7 @@ describe('P1 optional worktree lifecycle', () => {
       acquireTimeoutMs: 5000
     })
     await runMigrations()
-    root = mkdtempSync(join(tmpdir(), 'ai-factory-worktree-it-'))
+    root = createIntegrationFixtureSync('task_worktree')
     repository = join(root, 'repository')
     execFileSync('git', ['init', '-b', 'main', repository], { stdio: 'pipe' })
     git(repository, 'config', 'user.email', 'worktree@example.invalid')
@@ -96,7 +95,7 @@ describe('P1 optional worktree lifecycle', () => {
       .query(`DROP DATABASE IF EXISTS \`${database}\``)
       .catch(() => undefined)
     await admin.end().catch(() => undefined)
-    rmSync(root, { recursive: true, force: true })
+    removeIntegrationFixtureSync(root)
   })
 
   it('isolates same-project tasks, recovers lifecycle state, and cleans only after confirmation', async () => {

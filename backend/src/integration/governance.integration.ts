@@ -1,7 +1,6 @@
 import '../env.js'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import express from 'express'
@@ -11,6 +10,11 @@ import { closeDb, initDb, query } from '../db.js'
 import { runMigrations } from '../migrate.js'
 import { governanceRouter } from '../routes/governance.js'
 import { DEFAULT_RISK_POLICY } from '../services/risk-policy-service.js'
+import {
+  createIntegrationFixture,
+  integrationDatabaseName,
+  removeIntegrationFixture
+} from './integration-fixture.js'
 
 function required(name: string): string {
   const value = process.env[name]
@@ -31,9 +35,7 @@ describe('P1 governance API', () => {
     const port = Number(required('AI_FACTORY_MYSQL_PORT'))
     const user = required('AI_FACTORY_MYSQL_USER')
     const password = required('AI_FACTORY_MYSQL_PASSWORD')
-    const source = process.env.AI_FACTORY_INTEGRATION_MYSQL_DATABASE || required('AI_FACTORY_MYSQL_DATABASE')
-    database = `${source.slice(0, 50)}_governance_it`
-    if (!/^[A-Za-z0-9_]+_governance_it$/.test(database)) throw new Error('Unsafe integration database')
+    database = integrationDatabaseName('governance_policy')
     admin = await mysql.createConnection({ host, port, user, password })
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
     await admin.query(
@@ -51,7 +53,7 @@ describe('P1 governance API', () => {
     })
     await runMigrations()
 
-    projectRoot = await mkdtemp(join(tmpdir(), 'ai-factory-governance-it-'))
+    projectRoot = await createIntegrationFixture('governance_policy')
     repository = join(projectRoot, 'repository')
     await writeFile(join(projectRoot, 'placeholder'), '', 'utf8')
     await mkdir(repository)
@@ -72,7 +74,7 @@ describe('P1 governance API', () => {
     await closeDb().catch(() => undefined)
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``).catch(() => undefined)
     await admin.end().catch(() => undefined)
-    await rm(projectRoot, { recursive: true, force: true })
+    await removeIntegrationFixture(projectRoot)
     if (previousProjectRoots === undefined) delete process.env.AI_FACTORY_PROJECT_ROOTS
     else process.env.AI_FACTORY_PROJECT_ROOTS = previousProjectRoots
   })

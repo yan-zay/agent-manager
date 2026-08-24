@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "pretest:e2e": "npm --prefix ../backend run build && npm run build && node --test scripts/vite-preview-config.test.mjs scripts/run-e2e.test.mjs",
+    "test:e2e": "node scripts/run-e2e.mjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",

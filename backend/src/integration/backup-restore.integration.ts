@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import mysql from 'mysql2/promise'
 import { closeDb, execute, initDb } from '../db.js'
@@ -13,6 +12,11 @@ import {
 } from '../services/data-backup-service.js'
 import { sessionManager } from '../services/session/session-manager.js'
 import { storeWorkspaceArtifactBuffer } from '../services/workspace-artifact-store.js'
+import {
+  createIntegrationFixture,
+  integrationDatabaseName,
+  removeIntegrationFixture
+} from './integration-fixture.js'
 
 function required(name: string): string {
   const value = process.env[name]
@@ -37,20 +41,15 @@ describe('P1 backup and restore drill', () => {
     const user = required('AI_FACTORY_MYSQL_USER')
     const password = required('AI_FACTORY_MYSQL_PASSWORD')
     originalDatabase = required('AI_FACTORY_MYSQL_DATABASE')
-    const source = process.env.AI_FACTORY_INTEGRATION_MYSQL_DATABASE || originalDatabase
-    database = `${source.slice(0, 53)}_backup_it`
-    restoredDatabase = `${database.slice(0, 48)}_restore_drill`
-    if (!/^[A-Za-z0-9_]+_backup_it$/.test(database)) throw new Error('Unsafe backup test database')
-    if (!/^[A-Za-z0-9_]+_restore_drill$/.test(restoredDatabase)) {
-      throw new Error('Unsafe restore test database')
-    }
+    database = integrationDatabaseName('backup_source')
+    restoredDatabase = integrationDatabaseName('backup_restore')
     admin = await mysql.createConnection({ host, port, user, password })
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
     await admin.query(`DROP DATABASE IF EXISTS \`${restoredDatabase}\``)
     await admin.query(
       `CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
     )
-    scratch = await mkdtemp(join(tmpdir(), 'ai-factory-backup-it-'))
+    scratch = await createIntegrationFixture('backup_restore')
     artifacts = join(scratch, 'source-artifacts')
     backupPath = join(scratch, 'backup')
     restoredArtifacts = join(scratch, 'restored-artifacts')
@@ -75,7 +74,7 @@ describe('P1 backup and restore drill', () => {
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``).catch(() => undefined)
     await admin.query(`DROP DATABASE IF EXISTS \`${restoredDatabase}\``).catch(() => undefined)
     await admin.end()
-    await rm(scratch, { recursive: true, force: true })
+    await removeIntegrationFixture(scratch)
     process.env.AI_FACTORY_MYSQL_DATABASE = originalDatabase
     if (originalArtifacts === undefined) delete process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
     else process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = originalArtifacts

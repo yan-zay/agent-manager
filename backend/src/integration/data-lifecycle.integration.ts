@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
 import mysql from 'mysql2/promise'
@@ -21,6 +20,11 @@ import {
   listTaskImportedEvidence
 } from '../services/task-history-store.js'
 import { workspaceArtifactPath } from '../services/workspace-artifact-store.js'
+import {
+  createIntegrationFixture,
+  integrationDatabaseName,
+  removeIntegrationFixture
+} from './integration-fixture.js'
 
 function required(name: string): string {
   const value = process.env[name]
@@ -40,9 +44,7 @@ describe('P1 data lifecycle integration', () => {
     const port = Number(required('AI_FACTORY_MYSQL_PORT'))
     const user = required('AI_FACTORY_MYSQL_USER')
     const password = required('AI_FACTORY_MYSQL_PASSWORD')
-    const source = process.env.AI_FACTORY_INTEGRATION_MYSQL_DATABASE || required('AI_FACTORY_MYSQL_DATABASE')
-    database = `${source.slice(0, 51)}_lifecycle_it`
-    if (!/^[A-Za-z0-9_]+_lifecycle_it$/.test(database)) throw new Error('Unsafe integration database')
+    database = integrationDatabaseName('data_lifecycle')
     admin = await mysql.createConnection({ host, port, user, password })
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
     await admin.query(
@@ -59,7 +61,7 @@ describe('P1 data lifecycle integration', () => {
       acquireTimeoutMs: 5_000
     })
     await runMigrations()
-    artifactsDir = await mkdtemp(join(tmpdir(), 'ai-factory-lifecycle-it-'))
+    artifactsDir = await createIntegrationFixture('data_lifecycle')
     previousArtifacts = process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
     process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = artifactsDir
     app = express()
@@ -72,7 +74,7 @@ describe('P1 data lifecycle integration', () => {
     await closeDb().catch(() => undefined)
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``).catch(() => undefined)
     await admin.end()
-    await rm(artifactsDir, { recursive: true, force: true })
+    await removeIntegrationFixture(artifactsDir)
     if (previousArtifacts === undefined) delete process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
     else process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = previousArtifacts
   })

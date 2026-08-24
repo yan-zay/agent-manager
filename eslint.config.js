@@ -8,12 +8,31 @@ export default tseslint.config(
   prettierConfig,
   {
     rules: {
-      '@typescript-eslint/no-unused-vars': ['warn', { argsIgnorePattern: '^_' }],
+      '@typescript-eslint/no-unused-vars': [
+        'warn',
+        { argsIgnorePattern: '^_' }
+      ],
       '@typescript-eslint/no-explicit-any': 'warn',
-      '@typescript-eslint/no-non-null-assertion': 'warn',
-    },
+      '@typescript-eslint/no-non-null-assertion': 'warn'
+    }
   },
   {
-    ignores: ['**/dist/**', '**/node_modules/**', '**/*.js', '**/*.d.ts'],
+    files: ['**/*.mjs'],
+    languageOptions: {
+      globals: {
+        AbortSignal: 'readonly',
+        Buffer: 'readonly',
+        TextDecoder: 'readonly',
+        URL: 'readonly',
+        clearTimeout: 'readonly',
+        console: 'readonly',
+        fetch: 'readonly',
+        process: 'readonly',
+        setTimeout: 'readonly'
+      }
+    }
+  },
+  {
+    ignores: ['**/dist/**', '**/node_modules/**', '**/*.js', '**/*.d.ts']
   }
 )

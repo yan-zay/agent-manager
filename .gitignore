@@ -22,6 +22,8 @@ output
 test-results
 playwright-report/
 coverage/
+.tmp-integration/
+.tmp-e2e/
 .env.*
 !.env.example
 control-plane/configs/projects.yml

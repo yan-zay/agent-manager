@@ -1,16 +1,30 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
+import fs, {
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  type PathLike
+} from 'node:fs'
+import { join, resolve, sep } from 'node:path'
 import {
   canonicalizeProjectPath,
   isValidProjectPath,
   getAllowedProjectRoots
 } from './paths.js'
 
+// Keep filesystem fixtures below the repository. A managed sandbox may allow the OS temp
+// directory itself while denying realpath traversal through one of its ancestors; that is a
+// valid production fail-closed result, not a useful fixture for testing allowed-path behavior.
+const controlledFixtureRoot = resolve(__dirname, '..', '..')
+
+function createControlledFixture(prefix: string): string {
+  return mkdtempSync(join(controlledFixtureRoot, `.paths-${prefix}-`))
+}
+
 test('isValidProjectPath', async t => {
-  const allowedRoot = mkdtempSync(join(tmpdir(), 'ai-factory-allowed-root-'))
+  const allowedRoot = createControlledFixture('allowed-root')
   const oldRoots = process.env.AI_FACTORY_PROJECT_ROOTS
   process.env.AI_FACTORY_PROJECT_ROOTS = allowedRoot
   try {
@@ -47,7 +61,7 @@ test('isValidProjectPath', async t => {
 
     await t.test('resolves filesystem aliases before authorizing missing descendants', () => {
       const allowedAlias = `${allowedRoot}-alias`
-      const outsideRoot = mkdtempSync(join(tmpdir(), 'ai-factory-outside-root-'))
+      const outsideRoot = createControlledFixture('outside-root')
       const escapeAlias = join(allowedRoot, 'escape')
       try {
         symlinkSync(
@@ -81,7 +95,7 @@ test('isValidProjectPath', async t => {
     })
 
     await t.test('rejects parent traversal before resolving a symlink prefix', () => {
-      const outsideRoot = mkdtempSync(join(tmpdir(), 'ai-factory-outside-root-'))
+      const outsideRoot = createControlledFixture('outside-root')
       const escapeAlias = join(allowedRoot, 'escape-parent')
       try {
         symlinkSync(
@@ -105,9 +119,7 @@ test('isValidProjectPath', async t => {
     })
 
     await t.test('rejects missing descendants below a dangling filesystem alias', () => {
-      const removedTarget = mkdtempSync(
-        join(tmpdir(), 'ai-factory-removed-target-')
-      )
+      const removedTarget = createControlledFixture('removed-target')
       const danglingAlias = join(allowedRoot, 'dangling')
       try {
         symlinkSync(
@@ -127,6 +139,25 @@ test('isValidProjectPath', async t => {
         rmSync(danglingAlias, { force: true })
         rmSync(removedTarget, { recursive: true, force: true })
       }
+    })
+
+    await t.test('fails closed when canonicalization encounters a non-missing filesystem error', () => {
+      const deniedPath = join(allowedRoot, 'denied')
+      const originalLstatSync = fs.lstatSync
+      t.mock.method(fs, 'lstatSync', (candidate: PathLike) => {
+        if (resolve(String(candidate)) === resolve(deniedPath)) {
+          throw Object.assign(new Error('filesystem access denied'), {
+            code: 'EPERM'
+          })
+        }
+        return originalLstatSync(candidate)
+      })
+
+      assert.throws(
+        () => canonicalizeProjectPath(deniedPath),
+        (error: NodeJS.ErrnoException) => error.code === 'EPERM'
+      )
+      assert.equal(isValidProjectPath(deniedPath), false)
     })
 
     await t.test('getAllowedProjectRoots respects env var', () => {
@@ -150,7 +181,7 @@ test('isValidProjectPath', async t => {
 })
 
 test('canonicalizeProjectPath collapses slash, case, and filesystem aliases', () => {
-  const root = mkdtempSync(join(tmpdir(), 'ai-factory-canonical-path-'))
+  const root = createControlledFixture('canonical-path')
   const alias = `${root}-alias`
   try {
     symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')

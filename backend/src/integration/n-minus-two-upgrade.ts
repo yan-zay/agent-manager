@@ -2,27 +2,37 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import mysql from 'mysql2/promise'
+import mysql, { type Connection } from 'mysql2/promise'
 import { closeDb, execute, initDb, query, queryOne } from '../db.js'
 import { runMigrations } from '../migrate.js'
+import {
+  CURRENT_DATABASE_SCHEMA_VERSION,
+  DATABASE_SCHEMA_FILES,
+  databaseSchemaFileVersion
+} from '../schema-version.js'
 import { sessionManager } from '../services/session/session-manager.js'
 import {
   migrateLegacyTaskHistoryBatch,
   rollbackTaskHistoryMigration
 } from '../services/task-history-store.js'
+import { integrationDatabaseName } from './integration-fixture.js'
 
-const BASELINES = [13, 14] as const
-const FILES = [
-  '04-tasks-table.sql',
-  '07-settings-table.sql',
-  '08-task-runs-table.sql',
-  '09-verification-profiles.sql',
-  '10-agent-invocations.sql',
-  '11-control-plane-audit.sql',
-  '12-durable-run-leases.sql',
-  '13-resource-governance.sql',
-  '14-workspace-artifacts.sql'
-]
+const BASELINES = [13, 14, 20] as const
+const CURRENT_SCHEMA_TABLES = [
+  'task_dependencies',
+  'task_dependency_graph_mutex',
+  'governance_packs',
+  'governance_pack_activations',
+  'task_delivery_requests',
+  'task_delivery_authorizations',
+  'task_evidence_references'
+] as const
+const REPLAY_MIGRATIONS = [
+  '21-task-dependencies.sql',
+  '22-governance-packs.sql',
+  '23-delivery-requests.sql',
+  '24-task-evidence-references.sql'
+] as const
 
 function required(name: string): string {
   const value = process.env[name]
@@ -30,21 +40,19 @@ function required(name: string): string {
   return value
 }
 
-function fileVersion(file: string): number {
-  return Number(file.slice(0, 2))
-}
-
 function checksum(sql: string): string {
-  return createHash('sha256').update(sql.replace(/\r\n/g, '\n'), 'utf8').digest('hex')
+  return createHash('sha256')
+    .update(sql.replace(/\r\n/g, '\n'), 'utf8')
+    .digest('hex')
 }
 
 function statements(sql: string): string[] {
   return sql
     .split('\n')
-    .filter(line => !line.trimStart().startsWith('--'))
+    .filter((line) => !line.trimStart().startsWith('--'))
     .join('\n')
     .split(';')
-    .map(value => value.trim())
+    .map((value) => value.trim())
     .filter(Boolean)
 }
 
@@ -57,7 +65,9 @@ async function installBaseline(version: number): Promise<void> {
      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
   )
   const schemaDir = join(__dirname, '..', '..', 'schema')
-  for (const file of FILES.filter(name => fileVersion(name) <= version)) {
+  for (const file of DATABASE_SCHEMA_FILES.filter(
+    (name) => databaseSchemaFileVersion(name) <= version
+  )) {
     const sql = await readFile(join(schemaDir, file), 'utf8')
     for (const statement of statements(sql)) await query(statement)
     await execute(
@@ -67,13 +77,14 @@ async function installBaseline(version: number): Promise<void> {
   }
 }
 
-async function simulateInterruptedP1Ddl(): Promise<void> {
+async function simulateInterruptedLegacyDdl(baseline: number): Promise<void> {
   const schemaDir = join(__dirname, '..', '..', 'schema')
-  const interrupted: Array<[string, number]> = [
-    ['18-observability-slo.sql', 2],
-    ['20-task-worktrees.sql', 3]
+  const interrupted: Array<[string, number, number]> = [
+    ['18-observability-slo.sql', 18, 2],
+    ['20-task-worktrees.sql', 20, 3]
   ]
-  for (const [file, appliedStatements] of interrupted) {
+  for (const [file, migrationVersion, appliedStatements] of interrupted) {
+    if (baseline >= migrationVersion) continue
     const sql = await readFile(join(schemaDir, file), 'utf8')
     for (const statement of statements(sql).slice(0, appliedStatements)) {
       await query(statement)
@@ -81,41 +92,143 @@ async function simulateInterruptedP1Ddl(): Promise<void> {
   }
 }
 
+async function assertCurrentSchema(): Promise<void> {
+  const rows = await query<{ migration_name: string; checksum_sha256: string }>(
+    `SELECT migration_name, checksum_sha256
+       FROM schema_migrations
+      WHERE migration_name LIKE '%.sql'
+      ORDER BY migration_name`
+  )
+  assert.deepEqual(
+    rows.map((row) => row.migration_name),
+    [...DATABASE_SCHEMA_FILES]
+  )
+  const schemaDir = join(__dirname, '..', '..', 'schema')
+  for (const row of rows) {
+    const sql = await readFile(join(schemaDir, row.migration_name), 'utf8')
+    assert.equal(
+      row.checksum_sha256,
+      checksum(sql),
+      `${row.migration_name} checksum`
+    )
+  }
+  const tables = await query<{ TABLE_NAME: string }>(
+    `SELECT TABLE_NAME
+       FROM INFORMATION_SCHEMA.TABLES
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME IN (${CURRENT_SCHEMA_TABLES.map(() => '?').join(', ')})`,
+    [...CURRENT_SCHEMA_TABLES]
+  )
+  assert.deepEqual(
+    tables.map((row) => row.TABLE_NAME).sort(),
+    [...CURRENT_SCHEMA_TABLES].sort()
+  )
+}
+
+/**
+ * Model a crash after an early CREATE TABLE committed but before the rest of migrations 21-24 and
+ * their ledger rows completed. These files intentionally use only replay-safe CREATE IF NOT EXISTS
+ * and INSERT IGNORE statements.
+ */
+async function simulateInterruptedCurrentSchemaDdl(): Promise<void> {
+  await execute(
+    `DELETE FROM schema_migrations
+      WHERE migration_name IN (${REPLAY_MIGRATIONS.map(() => '?').join(', ')})`,
+    [...REPLAY_MIGRATIONS]
+  )
+  await execute('DROP TABLE task_dependency_graph_mutex')
+  await execute('DROP TABLE governance_pack_activations')
+  await execute('DROP TABLE task_delivery_authorizations')
+}
+
+function scratchDatabase(source: string, suffix: string): string {
+  if (!/^[A-Za-z0-9_]+$/.test(source) || !/^_[a-z0-9_]+$/.test(suffix)) {
+    throw new Error('Unsafe migration scratch database name')
+  }
+  const database = integrationDatabaseName(suffix.slice(1))
+  if (database.toLowerCase() === source.toLowerCase()) {
+    throw new Error('Unsafe migration scratch database name')
+  }
+  return database
+}
+
+async function createScratchDatabase(
+  admin: Connection,
+  database: string
+): Promise<void> {
+  await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
+  await admin.query(
+    `CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+  )
+}
+
+function connectScratch(
+  host: string,
+  port: number,
+  database: string,
+  user: string,
+  password: string
+): void {
+  initDb({
+    host,
+    port,
+    database,
+    user,
+    password,
+    connectionLimit: 3,
+    queueLimit: 10,
+    acquireTimeoutMs: 5_000
+  })
+}
+
 async function main(): Promise<void> {
   const host = required('AI_FACTORY_MYSQL_HOST')
   const port = Number(required('AI_FACTORY_MYSQL_PORT'))
   const user = required('AI_FACTORY_MYSQL_USER')
   const password = required('AI_FACTORY_MYSQL_PASSWORD')
-  const source = process.env.AI_FACTORY_INTEGRATION_MYSQL_DATABASE || required('AI_FACTORY_MYSQL_DATABASE')
+  const source =
+    process.env.AI_FACTORY_INTEGRATION_MYSQL_DATABASE ||
+    required('AI_FACTORY_MYSQL_DATABASE')
   const admin = await mysql.createConnection({ host, port, user, password })
   const results: Array<Record<string, unknown>> = []
+  let fresh: Record<string, unknown> | undefined
   try {
-    for (const baseline of BASELINES) {
-      const database = `${source.slice(0, 48)}_upgrade_n2_v${baseline}`
-      if (!/^[A-Za-z0-9_]+_upgrade_n2_v(?:13|14)$/.test(database)) {
-        throw new Error('Unsafe N-2 scratch database name')
+    const freshDatabase = scratchDatabase(
+      source,
+      `_migration_fresh_v${CURRENT_DATABASE_SCHEMA_VERSION}`
+    )
+    await createScratchDatabase(admin, freshDatabase)
+    connectScratch(host, port, freshDatabase, user, password)
+    try {
+      await Promise.all([runMigrations(), runMigrations()])
+      await runMigrations()
+      await assertCurrentSchema()
+      fresh = {
+        databaseCreatedFromEmpty: true,
+        singleMigratorSerialization: true,
+        idempotentReplay: true,
+        currentSchema: CURRENT_DATABASE_SCHEMA_VERSION
       }
-      await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
-      await admin.query(
-        `CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
-      )
-      initDb({
-        host,
-        port,
-        database,
-        user,
-        password,
-        connectionLimit: 3,
-        queueLimit: 10,
-        acquireTimeoutMs: 5_000
-      })
+    } finally {
+      await closeDb()
+      await admin.query(`DROP DATABASE IF EXISTS \`${freshDatabase}\``)
+    }
+
+    for (const baseline of BASELINES) {
+      const database = scratchDatabase(source, `_upgrade_n2_v${baseline}`)
+      await createScratchDatabase(admin, database)
+      connectScratch(host, port, database, user, password)
       try {
         await installBaseline(baseline)
         // Model a process death after MySQL implicitly committed selected ALTERs but before the
         // corresponding schema_migrations row was written. Two starters then race for migration;
         // the existing named database lock must serialize them without duplicate ledger writes.
-        await simulateInterruptedP1Ddl()
+        await simulateInterruptedLegacyDdl(baseline)
         await Promise.all([runMigrations(), runMigrations()])
+        await assertCurrentSchema()
+        await simulateInterruptedCurrentSchemaDdl()
+        await Promise.all([runMigrations(), runMigrations()])
+        await assertCurrentSchema()
         const table = await queryOne<{ count: string | number }>(
           `SELECT COUNT(*) AS count FROM INFORMATION_SCHEMA.TABLES
            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'task_history_records'`
@@ -174,14 +287,21 @@ async function main(): Promise<void> {
                    0, 0, ?, 'sensitive legacy failure')`,
           [taskId, 'a'.repeat(64)]
         )
-        await execute("DELETE FROM schema_migrations WHERE migration_name = '18-observability-slo.sql'")
+        await execute(
+          "DELETE FROM schema_migrations WHERE migration_name = '18-observability-slo.sql'"
+        )
         await runMigrations()
         const redactedOnce = await queryOne<{ error_message: string }>(
           'SELECT error_message FROM agent_invocations WHERE id = ?',
           [invocation.insertId]
         )
-        assert.match(redactedOnce?.error_message || '', /^LEGACY_ERROR sha256:[a-f0-9]{64}$/)
-        await execute("DELETE FROM schema_migrations WHERE migration_name = '18-observability-slo.sql'")
+        assert.match(
+          redactedOnce?.error_message || '',
+          /^LEGACY_ERROR sha256:[a-f0-9]{64}$/
+        )
+        await execute(
+          "DELETE FROM schema_migrations WHERE migration_name = '18-observability-slo.sql'"
+        )
         await runMigrations()
         const redactedTwice = await queryOne<{ error_message: string }>(
           'SELECT error_message FROM agent_invocations WHERE id = ?',
@@ -230,14 +350,19 @@ async function main(): Promise<void> {
            WHERE task_id = ? AND record_kind = 'message' AND logical_id = ?`,
           [taskId, postMigration.id]
         )
-        await execute('UPDATE tasks SET message_count = message_count - 1 WHERE id = ?', [taskId])
+        await execute(
+          'UPDATE tasks SET message_count = message_count - 1 WHERE id = ?',
+          [taskId]
+        )
         assert.equal(await rollbackTaskHistoryMigration(taskId), true)
         const rolledBack = await sessionManager.getTask(taskId)
         assert.equal(rolledBack?.messages[0].content, `legacy v${baseline}`)
         results.push({
           baseline,
           upgraded: true,
+          targetSchema: CURRENT_DATABASE_SCHEMA_VERSION,
           interruptedDdlRecovery: true,
+          currentSchemaDdlReplay: true,
           singleMigratorSerialization: true,
           retrySafeDataRewrite: true,
           checksumImmutability: true,
@@ -257,8 +382,9 @@ async function main(): Promise<void> {
     JSON.stringify(
       {
         format: 'ai-factory-n-minus-two-upgrade-v1',
-        targetApplicationMigration: 20,
+        targetApplicationMigration: CURRENT_DATABASE_SCHEMA_VERSION,
         normalizedHistoryMigration: 15,
+        fresh,
         testedBaselines: [...BASELINES],
         results
       },
@@ -268,7 +394,7 @@ async function main(): Promise<void> {
   )
 }
 
-main().catch(error => {
+main().catch((error) => {
   console.error(error)
   process.exitCode = 1
 })

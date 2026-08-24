@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import express from 'express'
 import mysql from 'mysql2/promise'
 import request from 'supertest'
@@ -11,6 +8,11 @@ import tasksRouter from '../routes/tasks.js'
 import { sessionManager } from '../services/session/session-manager.js'
 import { canonicalJson, sha256 } from '../services/task-audit-service.js'
 import { WorkspaceArtifactWriter } from '../services/workspace-artifact-store.js'
+import {
+  createIntegrationFixture,
+  integrationDatabaseName,
+  removeIntegrationFixture
+} from './integration-fixture.js'
 
 const MESSAGE_COUNT = 10_000
 const ARTIFACT_BYTES = 100 * 1024 * 1024
@@ -28,10 +30,8 @@ async function main(): Promise<void> {
   const port = Number(env('AI_FACTORY_MYSQL_PORT'))
   const user = env('AI_FACTORY_MYSQL_USER')
   const password = env('AI_FACTORY_MYSQL_PASSWORD')
-  const sourceDatabase = process.env.AI_FACTORY_INTEGRATION_MYSQL_DATABASE || env('AI_FACTORY_MYSQL_DATABASE')
-  const database = `${sourceDatabase.slice(0, 54)}_perf_p1`
-  if (!/^[A-Za-z0-9_]+_perf_p1$/.test(database)) throw new Error('Unsafe benchmark database name')
-  const artifactsDir = await mkdtemp(join(tmpdir(), 'ai-factory-p1-perf-'))
+  const database = integrationDatabaseName('task_summary_performance')
+  const artifactsDir = await createIntegrationFixture('task_summary_performance')
   const previousArtifactDir = process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
   process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = artifactsDir
   const admin = await mysql.createConnection({ host, port, user, password })
@@ -143,7 +143,7 @@ async function main(): Promise<void> {
     await closeDb().catch(() => undefined)
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``).catch(() => undefined)
     await admin.end()
-    await rm(artifactsDir, { recursive: true, force: true })
+    await removeIntegrationFixture(artifactsDir)
     if (previousArtifactDir === undefined) delete process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
     else process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = previousArtifactDir
   }

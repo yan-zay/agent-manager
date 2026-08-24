@@ -5,13 +5,10 @@ import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
-  mkdtempSync,
   readFileSync,
-  rmSync,
   symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import mysql from 'mysql2/promise'
 import { closeDb, execute, initDb, queryOne } from '../db.js'
@@ -32,10 +29,17 @@ import {
 } from '../services/verification-baseline-service.js'
 import { getDefaultTaskResourceBudget } from '../services/task-resource-budget-service.js'
 import { evaluateRiskPolicy, getActiveRiskPolicy } from '../services/risk-policy-service.js'
+import {
+  createIntegrationFixtureSync,
+  removeIntegrationFixtureSync,
+  trustedKernelDatabaseName
+} from './integration-fixture.js'
 
-const database = process.env.AI_FACTORY_INTEGRATION_MYSQL_DATABASE || ''
-const workRoot = mkdtempSync(join(tmpdir(), 'ai-factory-trusted-kernel-'))
+const database = trustedKernelDatabaseName()
+const workRoot = createIntegrationFixtureSync('trusted_kernel')
 const fakeCliLog = join(workRoot, 'fake-cli.jsonl')
+const artifactRoot = join(workRoot, 'artifacts')
+const previousArtifactRoot = process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
 let manager: SessionManager
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -61,14 +65,8 @@ function requiredEnvironment(): {
       'trusted-kernel integration requires explicit MySQL connection variables'
     )
   }
-  if (!/^[A-Za-z0-9_]+_trusted_kernel$/.test(database)) {
-    throw new Error(
-      'AI_FACTORY_INTEGRATION_MYSQL_DATABASE must be isolated and end in _trusted_kernel'
-    )
-  }
-  if (database === process.env.AI_FACTORY_MYSQL_DATABASE) {
-    throw new Error('refusing to reset the configured application database')
-  }
+  if (!/^[A-Za-z0-9_]+_trusted_kernel$/.test(database))
+    throw new Error('Unsafe trusted-kernel integration database')
   return { host, port, user, password }
 }
 
@@ -295,9 +293,17 @@ async function runFlow(
     )
   }
 
-  await orchestrator.executeDevelopmentLoop(taskId, undefined, runId)
+  orchestrator.reserveDevelopmentRun(taskId, repository)
+  await orchestrator.runReservedDevelopmentLoop(taskId, undefined, runId)
   const completed = await sessionManager.getTask(taskId)
-  assert.equal(completed?.status, 'awaiting_acceptance')
+  assert.equal(
+    completed?.status,
+    'awaiting_acceptance',
+    completed?.messages
+      .slice(-6)
+      .map(message => `${message.role}: ${message.content}`)
+      .join('\n')
+  )
   const version = completed?.executionVersions.at(-1)
   assert.match(version?.workspaceSnapshotId || '', /^sha256:[a-f0-9]{64}$/)
   assert.ok(
@@ -331,7 +337,17 @@ async function runFlow(
   const executeRun = runs.find((run) => run.runType === 'execute')
   assert.equal(executeRun?.status, 'completed')
   assert.ok(executeRun?.authorizationId)
-  assert.deepEqual(executeRun?.configSnapshot?.effectiveAgentConfig, [
+  const effectiveAgentConfig = executeRun?.configSnapshot?.effectiveAgentConfig as
+    | Array<Record<string, unknown> & { providerContract?: Record<string, unknown> }>
+    | undefined
+  assert.equal(effectiveAgentConfig?.length, 3)
+  for (const entry of effectiveAgentConfig || []) {
+    assert.equal(entry.providerContract?.contract, 'ai-factory.agent-harness/v1')
+    assert.equal(entry.providerContract?.providerId, entry.provider)
+    assert.equal(entry.providerContract?.adapterVersion, '1.0.0')
+    assert.match(String(entry.providerContract?.manifestSha256 || ''), /^[a-f0-9]{64}$/)
+  }
+  assert.deepEqual(effectiveAgentConfig?.map(({ providerContract: _binding, ...entry }) => entry), [
     {
       role: 'A',
       name: 'Codex',
@@ -465,7 +481,8 @@ async function runCheckpointProfileDrift(repository: string, cliPath: string): P
     orchestrator.registerAgent(new CodexAdapter(role, cliPath, 'gpt-5.6-terra'))
   }
 
-  await orchestrator.executeDevelopmentLoop(taskId, undefined, runId)
+  orchestrator.reserveDevelopmentRun(taskId, repository)
+  await orchestrator.runReservedDevelopmentLoop(taskId, undefined, runId)
   const task = await driftManager.getTask(taskId)
   assert.equal(task?.status, 'failed')
   assert.notEqual(task?.status, 'awaiting_acceptance')
@@ -479,6 +496,7 @@ async function runCheckpointProfileDrift(repository: string, cliPath: string): P
 }
 
 before(async () => {
+  process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = artifactRoot
   const connection = requiredEnvironment()
   const admin = await mysql.createConnection(connection)
   try {
@@ -502,8 +520,19 @@ before(async () => {
 })
 
 after(async () => {
-  await closeDb()
-  rmSync(workRoot, { recursive: true, force: true })
+  await closeDb().catch(() => undefined)
+  const admin = await mysql.createConnection(requiredEnvironment())
+  try {
+    await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
+  } finally {
+    await admin.end().catch(() => undefined)
+    if (previousArtifactRoot === undefined)
+      delete process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR
+    else
+      process.env.AI_FACTORY_WORKSPACE_ARTIFACTS_DIR = previousArtifactRoot
+    removeIntegrationFixtureSync(workRoot)
+    delete process.env.AI_FACTORY_FAKE_CLI_LOG
+  }
 })
 
 describe('trusted kernel MySQL + Git + fake Codex CLI', () => {
@@ -582,10 +611,18 @@ describe('trusted kernel MySQL + Git + fake Codex CLI', () => {
         orchestrator.registerAgent(new CodexAdapter(role, cliPath, 'gpt-5.6-terra'))
       }
 
-      await orchestrator.executeDevelopmentLoop(taskId, undefined, runId)
+      orchestrator.reserveDevelopmentRun(taskId, repository)
+      await orchestrator.runReservedDevelopmentLoop(taskId, undefined, runId)
 
       const task = await manager.getTask(taskId)
-      assert.equal(task?.status, 'plan_ready')
+      assert.equal(
+        task?.status,
+        'plan_ready',
+        task?.messages
+          .slice(-6)
+          .map(message => `${message.role}: ${message.content}`)
+          .join('\n')
+      )
       assert.equal(task?.autoExecute, false)
       assert.equal(task?.codeReviews.length, 0)
       assert.equal((await manager.getTaskRuns(taskId)).find(run => run.id === runId)?.status, 'failed')
