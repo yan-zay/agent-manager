@@ -8,6 +8,7 @@
 import { execFileSync } from 'child_process'
 import { existsSync } from 'fs'
 import { join } from 'path'
+import { buildRepositoryToolEnvironment } from './child-environment-policy.js'
 
 // ============================================================
 // 内部工具函数
@@ -23,11 +24,7 @@ function safeGit(projectPath: string, args: string[], timeout: number = 5000): s
       stdio: 'pipe',
       windowsHide: true,
       // 设置环境防止 git 打开交互式编辑器
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: '0',
-        GIT_PAGER: 'cat',
-      },
+      env: buildRepositoryToolEnvironment(),
     }).trim()
   } catch {
     return null
@@ -42,11 +39,7 @@ function git(projectPath: string, args: string[], timeout: number = 10000): stri
     timeout,
     stdio: 'pipe',
     windowsHide: true,
-    env: {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: '0',
-      GIT_PAGER: 'cat',
-    },
+    env: buildRepositoryToolEnvironment(),
   }).trim()
 }
 
@@ -281,7 +274,7 @@ export function rollbackToBase(
         timeout: 30000,
         stdio: 'pipe',
         windowsHide: true,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        env: buildRepositoryToolEnvironment(),
       })
     } catch {
       // fetch 失败可忽略，baseCommit 可能已在本地

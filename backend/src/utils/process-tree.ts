@@ -1,4 +1,5 @@
 import { execFileSync, type ChildProcess } from 'child_process'
+import { buildScrubbedChildEnvironment } from '../services/child-environment-policy.js'
 
 const isWindows = process.platform === 'win32'
 
@@ -18,6 +19,7 @@ function killUnixProcessTree(rootPid: number, signal: NodeJS.Signals): void {
     const output = execFileSync('ps', ['-eo', 'pid=,ppid='], {
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      env: buildScrubbedChildEnvironment()
     })
     const children = new Map<number, number[]>()
     for (const line of output.split(/\r?\n/)) {
@@ -59,6 +61,7 @@ export function terminateProcessTree(
       execFileSync('taskkill.exe', ['/PID', String(proc.pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore',
+        env: buildScrubbedChildEnvironment(),
         // taskkill itself can stall while the Windows process table is under stress. Never let
         // the synchronous escalation block the supervisor event loop beyond its hard deadline.
         timeout: Math.max(100, windowsKillTimeoutMs),

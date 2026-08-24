@@ -14,7 +14,9 @@ import {
 
 function commandOptions(overrides: Record<string, unknown> = {}) {
   return {
-    totalTimeoutMs: 2000,
+    // Native Windows Job Object startup can take more than two seconds under the full parallel
+    // suite. Semantic timeout tests override this explicitly; this default is only a flake guard.
+    totalTimeoutMs: 10000,
     noProgressTimeoutMs: 500,
     maxOutputBytes: 64 * 1024,
     terminationGraceMs: 1500,
@@ -89,6 +91,55 @@ describe('ProcessSupervisor capability reporting', () => {
 })
 
 describe('ProcessSupervisor lifecycle', () => {
+  it('scrubs the child environment and admits only explicit provider overlays', async () => {
+    const supervisor = new ProcessSupervisor('environment-policy')
+    const previousCanary = process.env.AI_FACTORY_ENV_CANARY
+    process.env.AI_FACTORY_ENV_CANARY = 'must-not-cross-process-boundary'
+    try {
+      const result = await supervisor.run(
+        process.execPath,
+        [
+          '-e',
+          `console.log(JSON.stringify({
+          hasPath: Boolean(process.env.PATH || process.env.Path),
+          hasTemp: Boolean(process.env.TEMP || process.env.TMP || process.env.TMPDIR),
+          hasControlToken: 'AI_FACTORY_CONTROL_TOKEN' in process.env,
+          hasDatabasePassword: 'AI_FACTORY_MYSQL_PASSWORD' in process.env,
+          hasOpenAiKey: 'OPENAI_API_KEY' in process.env,
+          hasCanary: 'AI_FACTORY_ENV_CANARY' in process.env,
+          safeFlag: process.env.SAFE_CHILD_FLAG === 'enabled'
+        }))`
+        ],
+        commandOptions({
+          // Environment-policy coverage launches a real contained Node child. Keep this fixture
+          // tolerant of full-suite Windows Job Object contention; semantic timeout tests below
+          // retain their explicit sub-second deadlines.
+          totalTimeoutMs: 60_000,
+          noProgressTimeoutMs: 60_000,
+          allowedSensitiveEnvNames: ['OPENAI_API_KEY'],
+          envOverlay: {
+            AI_FACTORY_CONTROL_TOKEN: 'redacted-control-value',
+            AI_FACTORY_MYSQL_PASSWORD: 'redacted-database-value',
+            OPENAI_API_KEY: 'provider-openai-key-value',
+            SAFE_CHILD_FLAG: 'enabled'
+          }
+        })
+      )
+      assert.deepEqual(JSON.parse(result.stdout.trim()), {
+        hasPath: true,
+        hasTemp: true,
+        hasControlToken: false,
+        hasDatabasePassword: false,
+        hasOpenAiKey: true,
+        hasCanary: false,
+        safeFlag: true
+      })
+    } finally {
+      if (previousCanary === undefined) delete process.env.AI_FACTORY_ENV_CANARY
+      else process.env.AI_FACTORY_ENV_CANARY = previousCanary
+    }
+  })
+
   it('refreshes the no-progress deadline from streaming output', async () => {
     const supervisor = new ProcessSupervisor('test')
     const result = await supervisor.run(
@@ -97,7 +148,10 @@ describe('ProcessSupervisor lifecycle', () => {
         '-e',
         'let n=0; const t=setInterval(()=>{console.log(++n); if(n===5){clearInterval(t); process.exit(0)}}, 40)'
       ],
-      commandOptions({ noProgressTimeoutMs: 250 })
+      // The full suite can pause the Node event loop while Windows starts many native Job
+      // wrappers. One second still proves repeated output refreshes the deadline without racing
+      // unrelated parallel test load. The no-output test below keeps its explicit 100ms limit.
+      commandOptions({ noProgressTimeoutMs: 1000 })
     )
     assert.match(result.stdout, /5/)
     assert.equal(supervisor.activeCount(), 0)

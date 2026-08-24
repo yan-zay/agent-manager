@@ -1,6 +1,13 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BaseAgentAdapter, type RetryConfig } from './base-adapter.js'
@@ -56,7 +63,84 @@ class ProcessAdapter extends BaseAgentAdapter {
     _prompt: string,
     options?: AgentExecuteOptions
   ): Promise<AgentResult> {
-    return this.executeCli([String(options?.sessionId)], options)
+    return this.executeCli([String(options?.sessionId)], options, {
+      needsProviderCredentials: true
+    })
+  }
+}
+
+class CodexEnvironmentProcessAdapter extends ProcessAdapter {
+  readonly provider = 'codex' as const
+}
+
+class ClaudeEnvironmentProcessAdapter extends ProcessAdapter {
+  readonly provider = 'claude-code' as const
+}
+
+class CodeWhaleEnvironmentProcessAdapter extends ProcessAdapter {
+  readonly provider = 'codewhale' as const
+}
+
+class VersionProbeAdapter extends BaseAgentAdapter {
+  readonly role = 'A' as const
+  readonly name = 'VersionProbe'
+  override readonly provider: 'codex' | 'claude-code' | 'codewhale'
+
+  constructor(
+    provider: 'codex' | 'claude-code' | 'codewhale',
+    cliPath: string
+  ) {
+    super(cliPath, undefined, 60000, { maxRetries: 0 })
+    this.provider = provider
+  }
+
+  protected getVersionProbeTimeoutMs(): number {
+    return 60000
+  }
+
+  protected executePrompt(): Promise<AgentResult> {
+    throw new Error('Version probe adapter does not execute prompts')
+  }
+}
+
+class CodexAuxiliaryShellAdapter extends BaseAgentAdapter {
+  readonly role = 'A' as const
+  readonly name = 'CodexAuxiliaryShell'
+  readonly provider = 'codex' as const
+
+  constructor() {
+    super(process.execPath, undefined, 60000, { maxRetries: 0 })
+  }
+
+  runScript(scriptPath: string): Promise<AgentResult> {
+    const script =
+      process.platform === 'win32'
+        ? `& ${this.powerShellQuote(process.execPath)} ${this.powerShellQuote(scriptPath)}`
+        : `${this.unixShellQuote(process.execPath)} ${this.unixShellQuote(scriptPath)}`
+    return this.executePowerShell(script)
+  }
+
+  protected executePrompt(): Promise<AgentResult> {
+    throw new Error('Auxiliary shell adapter does not execute prompts')
+  }
+}
+
+async function withEnvironment(
+  values: Record<string, string>,
+  operation: () => Promise<void>
+): Promise<void> {
+  const previous = new Map<string, string | undefined>()
+  for (const [name, value] of Object.entries(values)) {
+    previous.set(name, process.env[name])
+    process.env[name] = value
+  }
+  try {
+    await operation()
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
   }
 }
 
@@ -470,6 +554,211 @@ describe('BaseAgentAdapter', () => {
   })
 
   describe('process lifecycle', () => {
+    it('scrubs provider version-probe children before any inference request', async () => {
+      const directory = mkdtempSync(
+        join(tmpdir(), 'agent-version-environment-')
+      )
+      const probeScript = join(directory, 'probe.cjs')
+      const probeOutput = join(directory, 'probe.json')
+      const launcher = join(
+        directory,
+        process.platform === 'win32' ? 'probe.cmd' : 'probe.sh'
+      )
+      writeFileSync(
+        probeScript,
+        `require('fs').writeFileSync(${JSON.stringify(probeOutput)}, JSON.stringify({
+          openai: 'OPENAI_API_KEY' in process.env,
+          openaiBase: 'OPENAI_BASE_URL' in process.env,
+          anthropic: 'ANTHROPIC_API_KEY' in process.env,
+          anthropicBase: 'ANTHROPIC_BASE_URL' in process.env,
+          deepseek: 'DEEPSEEK_API_KEY' in process.env,
+          deepseekBase: 'DEEPSEEK_BASE_URL' in process.env,
+          control: 'AI_FACTORY_CONTROL_TOKEN' in process.env,
+          mysql: 'AI_FACTORY_MYSQL_PASSWORD' in process.env,
+          canary: 'AI_FACTORY_ENV_CANARY' in process.env
+        })); console.log('probe-ok')\n`
+      )
+      if (process.platform === 'win32') {
+        writeFileSync(
+          launcher,
+          `@echo off\r\n"${process.execPath}" "${probeScript}"\r\n`
+        )
+      } else {
+        const shellQuote = (value: string) =>
+          `'${value.replace(/'/g, `'"'"'`)}'`
+        writeFileSync(
+          launcher,
+          `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(probeScript)}\n`
+        )
+        chmodSync(launcher, 0o700)
+      }
+      try {
+        await withEnvironment(
+          {
+            OPENAI_API_KEY: 'provider-openai-key-value',
+            OPENAI_BASE_URL: 'https://api.openai.example/v1',
+            ANTHROPIC_API_KEY: 'anthropic-example-secret',
+            ANTHROPIC_BASE_URL: 'https://api.anthropic.example',
+            DEEPSEEK_API_KEY: 'deepseek-example-secret',
+            DEEPSEEK_BASE_URL: 'https://api.deepseek.example',
+            AI_FACTORY_CONTROL_TOKEN: 'control-example-secret',
+            AI_FACTORY_MYSQL_PASSWORD: 'database-example-secret',
+            AI_FACTORY_ENV_CANARY: 'must-not-cross-process-boundary'
+          },
+          async () => {
+            const adapters = [
+              new VersionProbeAdapter('codex', launcher),
+              new VersionProbeAdapter('claude-code', launcher),
+              new VersionProbeAdapter('codewhale', launcher)
+            ]
+            for (const adapter of adapters) {
+              assert.equal(await adapter.isAvailable(), true)
+              assert.deepEqual(JSON.parse(readFileSync(probeOutput, 'utf8')), {
+                openai: false,
+                openaiBase: false,
+                anthropic: false,
+                anthropicBase: false,
+                deepseek: false,
+                deepseekBase: false,
+                control: false,
+                mysql: false,
+                canary: false
+              })
+            }
+          }
+        )
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    })
+
+    it('passes only the current provider credential environment to the CLI', async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'agent-environment-policy-'))
+      const script = join(directory, 'inspect-environment.cjs')
+      writeFileSync(
+        script,
+        `console.log(JSON.stringify({
+          openai: process.env.OPENAI_API_KEY || null,
+          openaiBase: process.env.OPENAI_BASE_URL || null,
+          anthropic: process.env.ANTHROPIC_API_KEY || null,
+          anthropicBase: process.env.ANTHROPIC_BASE_URL || null,
+          deepseek: process.env.DEEPSEEK_API_KEY || null,
+          deepseekBase: process.env.DEEPSEEK_BASE_URL || null,
+          control: 'AI_FACTORY_CONTROL_TOKEN' in process.env,
+          mysql: 'AI_FACTORY_MYSQL_PASSWORD' in process.env,
+          canary: 'AI_FACTORY_ENV_CANARY' in process.env,
+          path: Boolean(process.env.PATH || process.env.Path),
+          temp: Boolean(process.env.TEMP || process.env.TMP || process.env.TMPDIR)
+        }))\n`
+      )
+      try {
+        await withEnvironment(
+          {
+            OPENAI_API_KEY: 'provider-openai-key-value',
+            OPENAI_BASE_URL: 'https://api.openai.example/v1',
+            ANTHROPIC_API_KEY: 'redacted-anthropic-value',
+            ANTHROPIC_BASE_URL: 'https://api.anthropic.example',
+            DEEPSEEK_API_KEY: 'redacted-deepseek-value',
+            DEEPSEEK_BASE_URL: 'https://api.deepseek.example',
+            AI_FACTORY_CONTROL_TOKEN: 'redacted-control-value',
+            AI_FACTORY_MYSQL_PASSWORD: 'redacted-database-value',
+            AI_FACTORY_ENV_CANARY: 'must-not-cross-process-boundary'
+          },
+          async () => {
+            const cases = [
+              {
+                adapter: new CodexEnvironmentProcessAdapter(),
+                expected: {
+                  openai: 'provider-openai-key-value',
+                  openaiBase: 'https://api.openai.example/v1',
+                  anthropic: null,
+                  anthropicBase: null,
+                  deepseek: null,
+                  deepseekBase: null
+                }
+              },
+              {
+                adapter: new ClaudeEnvironmentProcessAdapter(),
+                expected: {
+                  openai: null,
+                  openaiBase: null,
+                  anthropic: 'redacted-anthropic-value',
+                  anthropicBase: 'https://api.anthropic.example',
+                  deepseek: null,
+                  deepseekBase: null
+                }
+              },
+              {
+                adapter: new CodeWhaleEnvironmentProcessAdapter(),
+                expected: {
+                  openai: null,
+                  openaiBase: null,
+                  anthropic: null,
+                  anthropicBase: null,
+                  deepseek: 'redacted-deepseek-value',
+                  deepseekBase: 'https://api.deepseek.example'
+                }
+              }
+            ]
+            for (const { adapter, expected } of cases) {
+              const result = await adapter.execute('inspect environment', {
+                sessionId: script
+              })
+              assert.equal(result.success, true, result.error)
+              assert.deepEqual(JSON.parse(result.content), {
+                ...expected,
+                control: false,
+                mysql: false,
+                canary: false,
+                path: true,
+                temp: true
+              })
+            }
+          }
+        )
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    })
+
+    it('keeps provider credentials out of auxiliary shell commands by default', async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'agent-aux-environment-'))
+      const script = join(directory, 'inspect-aux-environment.cjs')
+      writeFileSync(
+        script,
+        `console.log(JSON.stringify({
+          openai: 'OPENAI_API_KEY' in process.env,
+          openaiBase: 'OPENAI_BASE_URL' in process.env,
+          anthropic: 'ANTHROPIC_API_KEY' in process.env,
+          deepseek: 'DEEPSEEK_API_KEY' in process.env
+        }))\n`
+      )
+      try {
+        await withEnvironment(
+          {
+            OPENAI_API_KEY: 'provider-openai-key-value',
+            OPENAI_BASE_URL: 'https://api.openai.example/v1',
+            ANTHROPIC_API_KEY: 'redacted-anthropic-value',
+            DEEPSEEK_API_KEY: 'redacted-deepseek-value'
+          },
+          async () => {
+            const result = await new CodexAuxiliaryShellAdapter().runScript(
+              script
+            )
+            assert.equal(result.success, true, result.error)
+            assert.deepEqual(JSON.parse(result.content), {
+              openai: false,
+              openaiBase: false,
+              anthropic: false,
+              deepseek: false
+            })
+          }
+        )
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    })
+
     it('keeps Agent prompt and stderr out of console while retaining task/run/invocation correlation', async () => {
       const directory = mkdtempSync(join(tmpdir(), 'agent-safe-log-'))
       const script = join(directory, 'failure.cjs')
@@ -501,8 +790,8 @@ describe('BaseAgentAdapter', () => {
         assert.equal(serialized.includes(prompt), false)
         assert.equal(serialized.includes(secret), false)
         const failed = lines
-          .map(line => JSON.parse(line) as Record<string, unknown>)
-          .find(entry => entry.eventType === 'agent.process_failed')
+          .map((line) => JSON.parse(line) as Record<string, unknown>)
+          .find((entry) => entry.eventType === 'agent.process_failed')
         assert.ok(failed)
         assert.equal(failed.taskId, '91')
         assert.equal(failed.runId, '92')

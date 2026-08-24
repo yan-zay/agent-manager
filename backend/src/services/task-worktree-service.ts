@@ -11,6 +11,7 @@ import {
 } from '../db.js'
 import { appendTaskAuditEventWithClient } from './task-audit-service.js'
 import { canonicalizeProjectLeasePath } from './durable-run-lease-service.js'
+import { buildRepositoryToolEnvironment } from './child-environment-policy.js'
 
 export type TaskWorktreeState =
   | 'creating'
@@ -104,7 +105,7 @@ function git(cwd: string, args: string[], timeout = 120_000): string {
     timeout,
     stdio: 'pipe',
     windowsHide: true,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' }
+    env: buildRepositoryToolEnvironment()
   }).trim()
 }
 

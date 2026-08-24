@@ -67,6 +67,48 @@ function temporaryCaptureFiles(artifactRoot: string): string[] {
 }
 
 describe('workspace raw artifact capture', () => {
+  it('scrubs manager and provider secrets from repository tool children', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'repository-tool-environment-'))
+    const names = [
+      'OPENAI_API_KEY',
+      'AI_FACTORY_CONTROL_TOKEN',
+      'AI_FACTORY_MYSQL_PASSWORD',
+      'AI_FACTORY_ENV_CANARY'
+    ] as const
+    const previous = new Map(names.map(name => [name, process.env[name]]))
+    try {
+      for (const name of names) process.env[name] = `secret-for-${name}`
+      const output = await runGitBytes(
+        directory,
+        [
+          '-e',
+          `console.log(JSON.stringify({
+            openai: 'OPENAI_API_KEY' in process.env,
+            control: 'AI_FACTORY_CONTROL_TOKEN' in process.env,
+            mysql: 'AI_FACTORY_MYSQL_PASSWORD' in process.env,
+            canary: 'AI_FACTORY_ENV_CANARY' in process.env,
+            path: Boolean(process.env.PATH || process.env.Path)
+          }))`
+        ],
+        1024,
+        process.execPath
+      )
+      assert.deepEqual(JSON.parse(output.toString('utf8')), {
+        openai: false,
+        control: false,
+        mysql: false,
+        canary: false,
+        path: true
+      })
+    } finally {
+      for (const [name, value] of previous) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   it('fails closed without a persisted base commit or execute run id', async () => {
     const { root, base } = initializeRepository()
     try {

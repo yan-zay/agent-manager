@@ -47,7 +47,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       '--strict-mcp-config',
       '--mcp-config',
       mcpConfigFile,
-      '--no-chrome',
+      '--no-chrome'
     ]
     if (this.model) args.push('--model', this.model)
     if (options?.readOnly) {
@@ -83,20 +83,22 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       script = [
         `Set-Location -LiteralPath ${this.powerShellQuote(workingDir)}`,
         `$prompt = Get-Content -LiteralPath ${this.powerShellQuote(tmpFile)} -Raw -Encoding UTF8`,
-        `$prompt | & ${this.powerShellQuote(this.cliPath)} ${args.map(a => this.powerShellQuote(a)).join(' ')}`,
+        `$prompt | & ${this.powerShellQuote(this.cliPath)} ${args.map((a) => this.powerShellQuote(a)).join(' ')}`
       ].join('\n')
     } else {
       // Unix bash 脚本
-      const argsStr = args.map(a => this.unixShellQuote(a)).join(' ')
+      const argsStr = args.map((a) => this.unixShellQuote(a)).join(' ')
       script = [
         `cd ${this.unixShellQuote(workingDir)}`,
-        `cat ${this.unixShellQuote(tmpFile)} | ${this.unixShellQuote(this.cliPath)} ${argsStr}`,
+        `cat ${this.unixShellQuote(tmpFile)} | ${this.unixShellQuote(this.cliPath)} ${argsStr}`
       ].join('\n')
     }
 
     let result: AgentResult
     try {
-      result = await this.executePowerShell(script, options)
+      result = await this.executePowerShell(script, options, {
+        needsProviderCredentials: true
+      })
     } finally {
       this.cleanupFiles(tmpFile, mcpConfigFile)
     }
@@ -129,7 +131,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
                     ? `Claude Code ${String(parsed.subtype)}`
                     : undefined,
                   typeof parsed.result === 'string' ? parsed.result : undefined,
-                  result.error,
+                  result.error
                 ]
                   .filter(Boolean)
                   .join(': ')
@@ -146,9 +148,9 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
                       Number(parsed.usage.input_tokens || 0) +
                       Number(parsed.usage.cache_creation_input_tokens || 0) +
                       Number(parsed.usage.cache_read_input_tokens || 0),
-                    outputTokens: Number(parsed.usage.output_tokens || 0),
+                    outputTokens: Number(parsed.usage.output_tokens || 0)
                   }
-                : undefined,
+                : undefined
             }
           }
         } catch {
@@ -167,7 +169,8 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     ) {
       return {
         ...result,
-        error: 'ECONNRESET: Claude Code exited with code 1 without structured diagnostics',
+        error:
+          'ECONNRESET: Claude Code exited with code 1 without structured diagnostics'
       }
     }
 

@@ -12,6 +12,7 @@ import {
   WINDOWS_JOB_READY_PREFIX
 } from './windows-native-boundaries.js'
 import { recordOperationalEvent } from './observability/operational-events.js'
+import { buildScrubbedChildEnvironment } from './child-environment-policy.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -75,7 +76,12 @@ export function getProcessContainmentCapability(
 
 export interface SupervisedCommandOptions {
   cwd?: string
-  env?: NodeJS.ProcessEnv
+  /** Explicit trusted overlay; the manager environment is never accepted wholesale. */
+  envOverlay?: NodeJS.ProcessEnv
+  /** Additional non-sensitive variables inherited by exact name from the manager process. */
+  allowedEnvNames?: readonly string[]
+  /** Provider-owned credentials/configuration inherited by exact name. Keep empty for verification. */
+  allowedSensitiveEnvNames?: readonly string[]
   windowsHide?: boolean
   taskId?: string
   signal?: AbortSignal
@@ -379,6 +385,7 @@ export async function sampleProcessTreeUsage(
         windowsHide: true,
         timeout: 10_000,
         maxBuffer: 1024 * 1024,
+        env: buildScrubbedChildEnvironment(),
         signal
       }
     )
@@ -400,6 +407,7 @@ export async function sampleProcessTreeUsage(
       windowsHide: true,
       timeout: 10_000,
       maxBuffer: 8 * 1024 * 1024,
+      env: buildScrubbedChildEnvironment(),
       signal
     }
   )
@@ -569,14 +577,19 @@ export class ProcessSupervisor {
           effectiveMemoryLimit
         )
       : undefined
+    const childEnvironment = buildScrubbedChildEnvironment({
+      allowedNames: options.allowedEnvNames,
+      allowedSensitiveNames: options.allowedSensitiveEnvNames,
+      overlay: options.envOverlay
+    })
     const spawnOptions: SpawnOptions = {
       cwd: options.cwd,
       env: windowsInvocation
         ? {
-            ...(options.env ?? process.env),
+            ...childEnvironment,
             AI_FACTORY_WINDOWS_JOB_RUNNER: windowsInvocation.runnerScript
           }
-        : options.env,
+        : childEnvironment,
       windowsHide: options.windowsHide ?? true,
       shell: false,
       // On Unix this creates a dedicated process group. Windows uses a trusted native runner that

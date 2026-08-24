@@ -6,7 +6,11 @@
 
 import type { AgentRole } from '../../types/session.js'
 import { BaseAgentAdapter } from './base-adapter.js'
-import type { AgentExecuteOptions, AgentResult, AgentRuntimeConfig } from '../../types/agent.js'
+import type {
+  AgentExecuteOptions,
+  AgentResult,
+  AgentRuntimeConfig
+} from '../../types/agent.js'
 
 // ============================================================
 // Codex 适配器
@@ -45,11 +49,15 @@ export class CodexAdapter extends BaseAgentAdapter {
     const args = ['exec', '--json', '--ephemeral']
     if (this.model) args.push('--model', this.model)
     if (this.reasoningEffort) {
-      args.push('--config', `model_reasoning_effort=${JSON.stringify(this.reasoningEffort)}`)
+      args.push(
+        '--config',
+        `model_reasoning_effort=${JSON.stringify(this.reasoningEffort)}`
+      )
     }
     if (this.serviceTier) {
       // `fast` was the original user-facing alias; current Codex requests it as `priority`.
-      const serviceTier = this.serviceTier === 'fast' ? 'priority' : this.serviceTier
+      const serviceTier =
+        this.serviceTier === 'fast' ? 'priority' : this.serviceTier
       args.push('--config', `service_tier=${JSON.stringify(serviceTier)}`)
     }
     args.push('--sandbox', options?.readOnly ? 'read-only' : 'workspace-write')
@@ -59,15 +67,17 @@ export class CodexAdapter extends BaseAgentAdapter {
     if (isWin) {
       script = [
         `$prompt = Get-Content -LiteralPath ${this.powerShellQuote(promptFile)} -Raw -Encoding UTF8`,
-        `$prompt | & ${this.powerShellQuote(this.cliPath)} ${args.map(arg => this.powerShellQuote(arg)).join(' ')}`
+        `$prompt | & ${this.powerShellQuote(this.cliPath)} ${args.map((arg) => this.powerShellQuote(arg)).join(' ')}`
       ].join('\n')
     } else {
-      script = `cat ${this.unixShellQuote(promptFile)} | ${this.unixShellQuote(this.cliPath)} ${args.map(arg => this.unixShellQuote(arg)).join(' ')}`
+      script = `cat ${this.unixShellQuote(promptFile)} | ${this.unixShellQuote(this.cliPath)} ${args.map((arg) => this.unixShellQuote(arg)).join(' ')}`
     }
 
     let result: AgentResult
     try {
-      result = await this.executePowerShell(script, options)
+      result = await this.executePowerShell(script, options, {
+        needsProviderCredentials: true
+      })
     } finally {
       this.cleanupFiles(promptFile)
     }
@@ -97,7 +107,9 @@ export class CodexAdapter extends BaseAgentAdapter {
     return {
       ...result,
       content: result.success ? parsed.content : '',
-      error: result.success ? undefined : result.error || 'Codex execution failed',
+      error: result.success
+        ? undefined
+        : result.error || 'Codex execution failed',
       data: parsed.data,
       usage: parsed.usage
     }
@@ -130,7 +142,10 @@ export class CodexAdapter extends BaseAgentAdapter {
           usage?: { input_tokens?: unknown; output_tokens?: unknown }
         }
         parsedEvent = true
-        if (event.type === 'thread.started' && typeof event.thread_id === 'string') {
+        if (
+          event.type === 'thread.started' &&
+          typeof event.thread_id === 'string'
+        ) {
           threadId = event.thread_id
         }
         if (

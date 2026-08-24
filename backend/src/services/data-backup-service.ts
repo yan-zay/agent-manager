@@ -18,6 +18,7 @@ import { canonicalJson, sha256 } from './task-audit-service.js'
 import { workspaceArtifactPath } from './workspace-artifact-store.js'
 import { recordLifecycleOperation } from './task-history-store.js'
 import { logRuntimeWarning } from './observability/runtime-log.js'
+import { buildScrubbedChildEnvironment } from './child-environment-policy.js'
 
 const DATABASE_NAME = /^[A-Za-z0-9_]{1,64}$/
 const SHA256_HEX = /^[a-f0-9]{64}$/
@@ -81,6 +82,19 @@ function assertChild(path: string, root: string): void {
   const rel = relative(resolve(root), resolve(path))
   if (!rel || rel.startsWith('..') || rel.includes(':')) {
     throw new Error(`Backup path escaped staging root: ${path}`)
+  }
+}
+
+/**
+ * MySQL utilities are trusted control-plane maintenance binaries, not repository/Agent children.
+ * They receive the one database credential they require without inheriting provider credentials,
+ * the manager control token, or unrelated connection strings.
+ */
+function databaseToolEnvironment(password: string): NodeJS.ProcessEnv {
+  if (password.includes('\0')) throw new Error('MySQL password contains an invalid character')
+  return {
+    ...buildScrubbedChildEnvironment(),
+    MYSQL_PWD: password
   }
 }
 
@@ -350,7 +364,7 @@ export async function createDataBackup(targetPath: string): Promise<BackupResult
         '--default-character-set=utf8mb4',
         config.database
       ],
-      env: { ...process.env, MYSQL_PWD: config.password },
+      env: databaseToolEnvironment(config.password),
       stdoutFile: dumpPath
     })
     const databaseDump = await hashFile(dumpPath)
@@ -476,7 +490,7 @@ export async function restoreDataBackup(input: {
   })
   const mysql = process.env.AI_FACTORY_MYSQL_PATH || 'mysql'
   const commonArgs = ['--host', config.host, '--port', config.port, '--user', config.user]
-  const env = { ...process.env, MYSQL_PWD: config.password }
+  const env = databaseToolEnvironment(config.password)
   const stagingArtifacts = `${artifactsTarget}.${randomUUID()}.tmp`
   try {
     await runProcess({
@@ -553,9 +567,14 @@ export async function runRestoreDrill(input: {
     manifestSha256: manifest.rootSha256,
     details: { scratchRoot: basename(resolve(input.scratchRoot)) }
   })
-  const suffix = new Date().toISOString().replace(/\D/g, '').slice(0, 14)
+  const timestamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14)
+  const suffix = `${timestamp}_${randomUUID().replace(/-/g, '').slice(0, 8)}`
   const source = databaseConfig().database
-  const restoredDatabase = `${source.slice(0, Math.max(1, 48 - suffix.length))}_restore_${suffix}`
+  const restoreSuffix = `_restore_${suffix}`
+  const restoredDatabase = `${source.slice(
+    0,
+    Math.max(1, 64 - restoreSuffix.length)
+  )}${restoreSuffix}`
   const artifactsPath = join(resolve(input.scratchRoot), `artifacts-${suffix}`)
   const rpoHours =
     (Date.now() - new Date(manifest.snapshotStartedAt).getTime()) / 3_600_000

@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { buildScrubbedChildEnvironment } from './child-environment-policy.js'
 
 export const WINDOWS_JOB_READY_PREFIX = '__AI_FACTORY_WINDOWS_JOB_READY__:'
 
@@ -627,7 +628,7 @@ export function writePrivateWindowsTextFile(
       encoding: 'utf8',
       windowsHide: true,
       env: {
-        ...process.env,
+        ...buildScrubbedChildEnvironment(),
         AI_FACTORY_PRIVATE_PROMPT_PATH: file,
         AI_FACTORY_WINDOWS_PRIVATE_FILE: WINDOWS_PRIVATE_FILE_SCRIPT
       },

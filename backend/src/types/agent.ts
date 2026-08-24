@@ -15,7 +15,8 @@ export interface AgentConfig {
   role: AgentRole
   name: string
   enabled: boolean
-  provider: 'claude-code' | 'codex' | 'codewhale'
+  /** Provider id must resolve through the compiled provider registry. */
+  provider: string
   /** CLI 路径或 API 地址 */
   endpoint: string
   /** 模型名称（可选） */

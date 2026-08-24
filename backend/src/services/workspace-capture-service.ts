@@ -18,6 +18,7 @@ import {
   type WorkspaceTrackedChange,
   type WorkspaceUntrackedEntry
 } from './workspace-snapshot-service.js'
+import { buildRepositoryToolEnvironment } from './child-environment-policy.js'
 
 const STRUCTURED_GIT_OUTPUT_LIMIT = 16 * 1024 * 1024
 const DISPLAY_PREFIX_LIMIT = 100_000
@@ -49,7 +50,8 @@ function gitCommit(workingDirectory: string, revision: string): string {
     encoding: 'utf8',
     timeout: 5_000,
     maxBuffer: 1024 * 1024,
-    windowsHide: true
+    windowsHide: true,
+    env: buildRepositoryToolEnvironment()
   })
     .trim()
     .toLowerCase()
@@ -88,6 +90,7 @@ export async function runGitBytes(
     const spawned = spawn(gitExecutable, args, {
       cwd: workingDirectory,
       windowsHide: true,
+      env: buildRepositoryToolEnvironment(),
       stdio: ['ignore', 'pipe', 'pipe'] as const
     })
     child = spawned
@@ -139,6 +142,7 @@ export async function runGitArtifact(
     const spawned = spawn(gitExecutable, args, {
       cwd: workingDirectory,
       windowsHide: true,
+      env: buildRepositoryToolEnvironment(),
       stdio: ['ignore', 'pipe', 'pipe'] as const
     })
     child = spawned
@@ -297,7 +301,8 @@ function optionalGlobalExcludesPath(workingDirectory: string): string | undefine
       encoding: 'buffer',
       timeout: 5_000,
       maxBuffer: 1024 * 1024,
-      windowsHide: true
+      windowsHide: true,
+      env: buildRepositoryToolEnvironment()
     })
     const value = decodeUtf8Fatal(output, 'core.excludesFile').trim()
     if (!value) return undefined

@@ -5,12 +5,10 @@
  * 支持跨平台（Windows、macOS、Linux）
  */
 
-import { execFile } from 'child_process'
 import { randomUUID } from 'crypto'
 import { existsSync, readFileSync, unlinkSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { promisify } from 'util'
 import type {
   AgentAdapter,
   AgentExecuteOptions,
@@ -42,7 +40,18 @@ import {
 import { writePrivateTextFile } from '../temp-prompt-files.js'
 import { writeStructuredLog } from '../observability/structured-logger.js'
 
-const execFileAsync = promisify(execFile)
+const PROVIDER_ALLOWED_SENSITIVE_ENVIRONMENT: Readonly<
+  Record<string, readonly string[]>
+> = {
+  codex: ['OPENAI_API_KEY', 'OPENAI_BASE_URL'],
+  'claude-code': ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL'],
+  codewhale: ['DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL']
+}
+
+interface AgentCommandEnvironmentPolicy {
+  /** Provider credentials are denied unless this command is a real model invocation. */
+  needsProviderCredentials?: boolean
+}
 
 // 平台检测
 const isWindows = process.platform === 'win32'
@@ -199,7 +208,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     args: string[],
     options: {
       cwd?: string
-      env?: NodeJS.ProcessEnv
+      envOverlay?: NodeJS.ProcessEnv
+      needsProviderCredentials?: boolean
       windowsHide?: boolean
       encoding?: BufferEncoding
     },
@@ -208,7 +218,11 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   ): Promise<SupervisedCommandResult> {
     return this.processSupervisor.run(command, args, {
       cwd: options.cwd,
-      env: options.env,
+      envOverlay: options.envOverlay,
+      allowedSensitiveEnvNames:
+        options.needsProviderCredentials === true
+          ? (PROVIDER_ALLOWED_SENSITIVE_ENVIRONMENT[this.provider] ?? [])
+          : [],
       windowsHide: options.windowsHide,
       taskId: executionOptions?.taskId,
       signal: this.getExecutionSignal(executionOptions),
@@ -292,22 +306,31 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     }
   }
 
+  /** Production health probes remain bounded at five seconds. Tests may override only this
+   * accessor to absorb parallel native-runner startup without changing the shipped timeout. */
+  protected getVersionProbeTimeoutMs(): number {
+    return 5000
+  }
+
   /**
    * 检查 Agent 是否可用
    */
   async isAvailable(): Promise<boolean> {
+    const timeout = this.getVersionProbeTimeoutMs()
     try {
       if (isWindows) {
         const result = await this.executeWindowsPowerShell(
           `& ${this.powerShellQuote(this.cliPath)} --version`,
-          { timeout: 5000 }
+          { timeout }
         )
         return result.success
       }
-      await execFileAsync(this.cliPath, ['--version'], {
-        timeout: 5000,
-        windowsHide: true
-      })
+      await this.runTrackedCommand(
+        this.cliPath,
+        ['--version'],
+        { windowsHide: true },
+        timeout
+      )
       return true
     } catch {
       return false
@@ -319,7 +342,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
    */
   protected async executeCli(
     args: string[],
-    options?: AgentExecuteOptions
+    options?: AgentExecuteOptions,
+    commandPolicy: AgentCommandEnvironmentPolicy = {}
   ): Promise<AgentResult> {
     const startTime = Date.now()
     const timeout = options?.timeout || this.defaultTimeout
@@ -335,6 +359,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         args,
         {
           cwd: options?.workingDirectory,
+          needsProviderCredentials:
+            commandPolicy.needsProviderCredentials === true,
           windowsHide: true,
           encoding: 'utf8'
         },
@@ -389,12 +415,13 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
    */
   protected async executePowerShell(
     script: string,
-    options?: AgentExecuteOptions
+    options?: AgentExecuteOptions,
+    commandPolicy: AgentCommandEnvironmentPolicy = {}
   ): Promise<AgentResult> {
     if (isWindows) {
-      return this.executeWindowsPowerShell(script, options)
+      return this.executeWindowsPowerShell(script, options, commandPolicy)
     } else {
-      return this.executeUnixShell(script, options)
+      return this.executeUnixShell(script, options, commandPolicy)
     }
   }
 
@@ -403,7 +430,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
    */
   private async executeWindowsPowerShell(
     script: string,
-    options?: AgentExecuteOptions
+    options?: AgentExecuteOptions,
+    commandPolicy: AgentCommandEnvironmentPolicy = {}
   ): Promise<AgentResult> {
     const startTime = Date.now()
     const timeout = options?.timeout || this.defaultTimeout
@@ -434,6 +462,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         ],
         {
           cwd: options?.workingDirectory,
+          needsProviderCredentials:
+            commandPolicy.needsProviderCredentials === true,
           windowsHide: true,
           encoding: 'utf8'
         },
@@ -488,7 +518,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
    */
   private async executeUnixShell(
     script: string,
-    options?: AgentExecuteOptions
+    options?: AgentExecuteOptions,
+    commandPolicy: AgentCommandEnvironmentPolicy = {}
   ): Promise<AgentResult> {
     const startTime = Date.now()
     const timeout = options?.timeout || this.defaultTimeout
@@ -507,9 +538,10 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         ['-c', bashScript],
         {
           cwd: options?.workingDirectory,
+          needsProviderCredentials:
+            commandPolicy.needsProviderCredentials === true,
           encoding: 'utf8',
-          env: {
-            ...process.env,
+          envOverlay: {
             LANG: 'en_US.UTF-8',
             LC_ALL: 'en_US.UTF-8'
           }

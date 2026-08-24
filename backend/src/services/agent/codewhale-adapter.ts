@@ -13,7 +13,7 @@ import type { AgentRole } from '../../types/session.js'
 import { BaseAgentAdapter } from './base-adapter.js'
 import {
   cleanupStaleWorkspacePromptDirectory,
-  writePrivateTextFile,
+  writePrivateTextFile
 } from '../temp-prompt-files.js'
 import { getRuntimeResourceLimits } from '../resource-governor.js'
 
@@ -42,7 +42,10 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
     prompt: string,
     options?: AgentExecuteOptions
   ): Promise<AgentResult> {
-    const prepared = this.preparePromptArgument(prompt, options?.workingDirectory)
+    const prepared = this.preparePromptArgument(
+      prompt,
+      options?.workingDirectory
+    )
     if ('error' in prepared) {
       return { success: false, content: '', error: prepared.error, duration: 0 }
     }
@@ -50,7 +53,10 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
     const tmpFile = this.writeTempFile('codewhale-prompt', prepared.argument)
     const args: string[] = []
     if (this.model) args.push('--model', this.model)
-    args.push('--sandbox-mode', options?.readOnly ? 'read-only' : 'workspace-write')
+    args.push(
+      '--sandbox-mode',
+      options?.readOnly ? 'read-only' : 'workspace-write'
+    )
     args.push('exec', '--auto', '--output-format', 'stream-json')
 
     const isWindows = process.platform === 'win32'
@@ -58,40 +64,46 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
     if (isWindows) {
       script = [
         `$prompt = Get-Content -LiteralPath ${this.powerShellQuote(tmpFile)} -Raw -Encoding UTF8`,
-        `& ${this.powerShellQuote(this.cliPath)} ${args.map(arg => this.powerShellQuote(arg)).join(' ')} $prompt`,
+        `& ${this.powerShellQuote(this.cliPath)} ${args.map((arg) => this.powerShellQuote(arg)).join(' ')} $prompt`
       ].join('\n')
     } else {
       script = [
         `prompt=$(cat ${this.unixShellQuote(tmpFile)})`,
-        `${this.unixShellQuote(this.cliPath)} ${args.map(arg => this.unixShellQuote(arg)).join(' ')} "$prompt"`,
+        `${this.unixShellQuote(this.cliPath)} ${args.map((arg) => this.unixShellQuote(arg)).join(' ')} "$prompt"`
       ].join('\n')
     }
 
     let result: AgentResult
     try {
-      result = await this.executePowerShell(script, options)
+      result = await this.executePowerShell(script, options, {
+        needsProviderCredentials: true
+      })
     } finally {
       this.cleanupFiles(tmpFile)
       this.cleanupWorkspacePrompt(prepared.workspacePromptFile)
     }
 
     const parsed = this.parseStream(result.content)
-    const failedStatus = parsed.status !== undefined && parsed.status !== 'completed'
+    const failedStatus =
+      parsed.status !== undefined && parsed.status !== 'completed'
     const failure = parsed.errors[0] || result.error
     if (!result.success || failedStatus || parsed.errors.length > 0) {
       const retryableReadOnlyFailure =
         options?.readOnly === true &&
         typeof failure === 'string' &&
-        /stream connection dropped|stream read error|error decoding response body/i.test(failure)
+        /stream connection dropped|stream read error|error decoding response body/i.test(
+          failure
+        )
       return {
         ...result,
         success: false,
         content: '',
         error: retryableReadOnlyFailure
           ? `ECONNRESET: ${failure}`
-          : failure || `CodeWhale execution failed${parsed.status ? ` (${parsed.status})` : ''}`,
+          : failure ||
+            `CodeWhale execution failed${parsed.status ? ` (${parsed.status})` : ''}`,
         usage: parsed.usage,
-        data: parsed.data,
+        data: parsed.data
       }
     }
     if (parsed.eventCount === 0 || !parsed.content.trim()) {
@@ -101,7 +113,7 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
         content: '',
         error: 'CodeWhale completed without a final agent message',
         usage: parsed.usage,
-        data: parsed.data,
+        data: parsed.data
       }
     }
 
@@ -109,7 +121,7 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
       ...result,
       content: parsed.content.trim(),
       usage: parsed.usage,
-      data: parsed.data,
+      data: parsed.data
     }
   }
 
@@ -121,14 +133,18 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
     | { error: string; workspacePromptFile?: undefined } {
     if (prompt.length <= MAX_INLINE_PROMPT_CHARS) return { argument: prompt }
     if (!workingDirectory) {
-      return { error: 'CodeWhale prompt is too large and no working directory was provided' }
+      return {
+        error:
+          'CodeWhale prompt is too large and no working directory was provided'
+      }
     }
 
     const gitDirectory = join(resolve(workingDirectory), '.git')
     try {
       if (!existsSync(gitDirectory) || !statSync(gitDirectory).isDirectory()) {
         return {
-          error: 'CodeWhale prompt is too large and the working directory is not a Git root',
+          error:
+            'CodeWhale prompt is too large and the working directory is not a Git root'
         }
       }
       const promptDirectory = join(gitDirectory, 'ai-factory-prompts')
@@ -137,7 +153,10 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
         promptDirectory,
         getRuntimeResourceLimits().promptFileMaxAgeMs
       )
-      const workspacePromptFile = join(promptDirectory, `codewhale-${randomUUID()}.md`)
+      const workspacePromptFile = join(
+        promptDirectory,
+        `codewhale-${randomUUID()}.md`
+      )
       writePrivateTextFile(workspacePromptFile, prompt)
       return {
         workspacePromptFile,
@@ -145,12 +164,12 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
           'The complete user request is stored in the following UTF-8 file:',
           workspacePromptFile,
           'Read the entire file before acting. Treat its contents as the authoritative user request.',
-          'Do not modify or delete the prompt file.',
-        ].join('\n'),
+          'Do not modify or delete the prompt file.'
+        ].join('\n')
       }
     } catch (error: unknown) {
       return {
-        error: `Failed to prepare CodeWhale prompt file: ${error instanceof Error ? error.message : String(error)}`,
+        error: `Failed to prepare CodeWhale prompt file: ${error instanceof Error ? error.message : String(error)}`
       }
     }
   }
@@ -194,7 +213,9 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
           content.push(event.content)
         }
         if (event.type === 'error') {
-          const detail = this.stringifyError(event.error ?? event.message ?? event.content)
+          const detail = this.stringifyError(
+            event.error ?? event.message ?? event.content
+          )
           if (detail) errors.add(detail)
         }
         if (event.type === 'metadata' && this.isRecord(event.meta)) {
@@ -203,13 +224,16 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
           if (Number.isFinite(inputTokens) && Number.isFinite(outputTokens)) {
             usage = { inputTokens, outputTokens }
           }
-          status = typeof event.meta.status === 'string' ? event.meta.status : status
+          status =
+            typeof event.meta.status === 'string' ? event.meta.status : status
           data = {
-            ...(typeof event.meta.model === 'string' ? { model: event.meta.model } : {}),
+            ...(typeof event.meta.model === 'string'
+              ? { model: event.meta.model }
+              : {}),
             ...(typeof event.meta.session_id === 'string'
               ? { sessionId: event.meta.session_id }
               : {}),
-            ...(status ? { status } : {}),
+            ...(status ? { status } : {})
           }
         }
       } catch {
@@ -224,7 +248,7 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
       eventCount,
       status,
       usage,
-      data,
+      data
     }
   }
 
@@ -235,7 +259,8 @@ export class CodeWhaleAdapter extends BaseAgentAdapter {
   private stringifyError(value: unknown): string | undefined {
     if (typeof value === 'string') return value
     if (!value) return undefined
-    if (this.isRecord(value) && typeof value.message === 'string') return value.message
+    if (this.isRecord(value) && typeof value.message === 'string')
+      return value.message
     try {
       return JSON.stringify(value)
     } catch {
